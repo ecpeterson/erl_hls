@@ -313,11 +313,7 @@ test("cut shading uses native arc membership and exposes side-input limits", (t)
     node("cut-side-inputs").textContent,
     /1 external inputs feeding stage 2 still need alignment/,
   );
-  assert.match(
-    node("cut-limits").textContent,
-    /achieved clock period are unknown/,
-  );
-  assert.match(node("cut-summary").textContent, /register|storage/);
+  assert.match(node("cut-summary").textContent, /Storage lower bound/);
   assert.match(node("cut-bars").innerHTML, /Stage 1/);
   update(panel, f, "all");
   assert.equal(panel.shade({ arcIds: [1] }, "fallback"), "fallback");

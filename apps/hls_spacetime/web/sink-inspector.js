@@ -63,6 +63,7 @@ export function createSinkInspector(onChange) {
         )
       : rows;
   };
+  /** Show one page of matching sinks with gaps relative to the slowest visible sink. */
   function renderList() {
     const matches = matching(),
       pages = Math.max(1, Math.ceil(matches.length / PAGE));
@@ -76,7 +77,7 @@ export function createSinkInspector(onChange) {
     $("sink-prev").disabled = page === 0;
     $("sink-next").disabled = page + 1 === pages;
     $("sink-population").textContent =
-      `${rows.filter((r) => r.status === "known").length.toLocaleString()} known · ${rows.filter((r) => r.status === "unknown").length.toLocaleString()} unknown · ${rows.filter((r) => r.status === "not_applicable").length.toLocaleString()} outside scope. Gaps compare with the slowest known visible sink (${ns(maximum)} ns); they are not STA slack. The list is paged, not truncated.`;
+      `${rows.filter((r) => r.status === "known").length.toLocaleString()} known · ${rows.filter((r) => r.status === "unknown").length.toLocaleString()} unknown · ${rows.filter((r) => r.status === "not_applicable").length.toLocaleString()} outside scope · slowest visible sink ${ns(maximum)} ns`;
     $("sink-list").innerHTML =
       `<table><thead><tr><th>Sink pin</th><th>Role</th><th>Longest ns</th><th>Gap ns</th></tr></thead><tbody>${matches
         .slice(page * PAGE, (page + 1) * PAGE)
@@ -86,6 +87,7 @@ export function createSinkInspector(onChange) {
         )
         .join("")}</tbody></table>`;
   }
+  /** Display the selected chain with its local and cumulative arc delays. */
   function renderPath() {
     const row = selected();
     path = selectedSinkPath(index, row, { scope });
@@ -106,7 +108,7 @@ export function createSinkInspector(onChange) {
       return;
     }
     $("sink-path-summary").textContent =
-      `${ns(path.delayNs)} ns = ${ns(path.logicDelayNs)} logic + ${ns(path.netDelayNs)} net delay · ${path.arcIndices.length} arcs · ${path.ties.branchingEncountered ? "one of tied maximizing chains" : "one representative maximizing chain"}. ${index.data?.timingModel ? "Single nextpnr delay model." : "Independent SDF bounds."}${path.delayNs === 0 ? " Zero-delay arcs use equal strip widths." : " Strip widths show each arc’s delay; zero-delay arcs remain in the ordered list."}`;
+      `${ns(path.delayNs)} ns = ${ns(path.logicDelayNs)} logic + ${ns(path.netDelayNs)} net delay · ${path.arcIndices.length} arcs · ${path.ties.branchingEncountered ? "one of tied maximizing chains" : "one representative maximizing chain"}. ${index.data?.timingModel ? "Single nextpnr delay model." : "Independent SDF bounds."}`;
     const step = (arc) => {
       const [from, to, type, delay] = index.arcGeometry[arc];
       return { arc, from, to, kind: type === 0 ? "net" : "logic", delay };
@@ -132,10 +134,7 @@ export function createSinkInspector(onChange) {
       `<ol>${steps.map((s) => `<li><button type="button" data-arc="${s.arc}" aria-pressed="${activeArc === s.arc}">${esc(labels.get(s.arc))}</button></li>`).join("")}</ol>`;
     $("sink-arc-detail").textContent =
       activeArc === null
-        ? "Click a strip segment or an ordered arc to highlight its available 3D geometry. Height within a connection is interpolated. " +
-          (index.data?.timingModel
-            ? "Missing route segments are omitted."
-            : "A thin core with a dashed sleeve marks schematic connections across missing route detail.")
+        ? "Select an arc to highlight it in 3D."
         : labels.get(activeArc);
   }
   $("sink-list").onclick = (event) => {
@@ -257,8 +256,8 @@ export function createSinkInspector(onChange) {
           .length ?? 0;
       $("sink-geometry").textContent = path
         ? (index.data?.timingModel
-            ? `${omitted} visible path arcs have incomplete routing geometry. Missing segments are omitted. Endpoint delays remain inspectable.`
-            : `${bridged} visible path arcs use schematic endpoint connections: thin continuous core + dashed sleeve. Their native routing geometry remains incomplete; endpoint timing is known.`) +
+            ? `${omitted} visible path arcs with incomplete routing geometry.`
+            : `${bridged} visible path arcs with schematic endpoint connections.`) +
           (selectedGeometry
             ? ` Selected arc: ${selectedGeometry.schematic ? "schematic endpoint connection" : selectedGeometry.geometryIncomplete ? "incomplete routing geometry" : "retained endpoint / routing connectivity"}.`
             : "")

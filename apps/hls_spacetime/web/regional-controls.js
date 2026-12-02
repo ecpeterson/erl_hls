@@ -132,7 +132,7 @@ export function createRegionalControls(
           .join("");
       $("region-content").hidden = false;
       $("region-status").textContent =
-        `${count(data.cells.length)} installed cells · ${count(data.nets.length)} native nets · ${count(data.pips.length)} distinct used routing switches (PIPs). Verified saved evidence; counted once across clocks and branches.`;
+        `${count(data.cells.length)} installed cells · ${count(data.nets.length)} native nets · ${count(data.pips.length)} distinct used routing switches (PIPs)`;
       $("region-load").hidden = true;
       invalidate();
     } catch (error) {
@@ -184,6 +184,7 @@ export function createRegionalControls(
         })
         .join("")}</svg>`;
   }
+  /** List contributors in the selected bin and report the pinned net or cell. */
   function paintDetails() {
     const detail = view.details;
     const total = detail?.bin.counts;
@@ -218,9 +219,9 @@ export function createRegionalControls(
     $("region-next").disabled = (page + 1) * PAGE >= rows.length;
     const selected = view.selectedNet;
     $("region-footprint").textContent = selected
-      ? `${selected.net.id}: ${count(selected.bins.length)} occupied regions, ${count(selected.net.pips.length)} retained switches; ${count(selected.net.locatedWireCount)} / ${count(selected.net.wireCount)} wire locations known. Pale outlines show its complete known footprint, including outside the path neighborhood. Membership is not wire length or electrical activity.`
+      ? `${selected.net.id}: ${count(selected.bins.length)} occupied regions, ${count(selected.net.pips.length)} retained switches; ${count(selected.net.locatedWireCount)} / ${count(selected.net.wireCount)} wire locations known.`
       : view.selectedCell
-        ? `${view.selectedCell.cell.id} · ${view.selectedCell.cell.kind ?? "unknown primitive kind"}. Its native placement is highlighted; no functional ownership is inferred.`
+        ? `${view.selectedCell.cell.id} · ${view.selectedCell.cell.kind ?? "unknown primitive kind"}`
         : "Choose a net to compare its complete saved footprint, or a cell to locate it in 3D.";
   }
   return {
@@ -240,7 +241,7 @@ export function createRegionalControls(
       $("region-load").hidden = false;
       $("region-load").disabled = !options?.entry;
       $("region-status").textContent = options?.entry
-        ? "Optional saved routing-resource data. Load when needed; it is not fetched during initial rendering."
+        ? "Regional data available."
         : "This capture has no prepared regional-resource data.";
     },
     update(nextIndex, nextNeighborhood) {
@@ -268,14 +269,14 @@ export function createRegionalControls(
       });
       $("region-kind").disabled = view.metric !== "cells";
       $("region-scale").textContent =
-        `Color: 0…${count(view.domain.max)} ${view.domain.label} per ${data.binSize} × ${data.binSize} tile region; fixed across filtering. Pale dots mark family cells or whole nets touching family paths. Bounds are half-open. Empty bins have no retained contributors, not proven free capacity.`;
+        `Color: 0…${count(view.domain.max)} ${view.domain.label} per ${data.binSize} × ${data.binSize} tile region`;
       const c = data.summary;
       $("region-coverage").textContent =
-        `${count(c.unknownCellPositions)} cells lack positions; ${count(c.unknownCellKinds)} lack primitive kinds. ${count(c.unknownPipPositions)} switches lack positions; ${count(c.unknownPipDirections)} lack direction. ${count(c.locatedWireMemberships)} / ${count(c.wireMemberships)} native wire memberships have locations; ${count(c.netsWithUnknownPositions)} nets have incomplete location evidence and ${count(c.netsWithoutLocatedResources)} have no located routing resources. ${count(c.netBinIncidences)} net/region incidences count a net once in each region it visits, not once in the whole chip. “Other / unattributed” means outside the selected representative paths, not idle or unrelated. No clock/reset class or semantic owner is inferred from names.`;
+        `${count(c.unknownCellPositions)} cells lack positions; ${count(c.unknownCellKinds)} lack primitive kinds. ${count(c.unknownPipPositions)} switches lack positions; ${count(c.unknownPipDirections)} lack direction. ${count(c.locatedWireMemberships)} / ${count(c.wireMemberships)} native wire memberships have locations; ${count(c.netsWithUnknownPositions)} nets have incomplete location evidence and ${count(c.netsWithoutLocatedResources)} have no located routing resources. ${count(c.netBinIncidences)} net/region incidences.`;
       const bins = visibleBins();
       $("region-scope-note").textContent = neighborhood?.region
-        ? "Pale dots identify family cells and the full routed nets touching family paths, including other fanout branches. Choosing a net includes all its located regions, even outside the neighborhood."
-        : "No path neighborhood is selected, so the map shows the whole installed device. Choose Path neighborhood above to compare its paths with the surrounding resources.";
+        ? "Pale dots · path family"
+        : "Whole device · no path neighborhood selected";
       $("region-bin").innerHTML =
         '<option value="">Select a region</option>' +
         bins

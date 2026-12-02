@@ -48,10 +48,7 @@ test("installed neighborhood cells and outline share one reference plane", () =>
   assert.ok(result.markers[0].priority > result.markers[1].priority);
   assert.deepEqual(result.segments[0].from, [0, -12, 0]);
   assert.deepEqual(result.segments[0].to, [1, -12, 0]);
-  assert.equal(
-    result.labels[0].text,
-    "Placed neighborhood · context, not activity",
-  );
+  assert.equal(result.labels[0].text, "Placed neighborhood");
   assert.equal(result.labels[0].alternatives.length, 4);
   assert.ok(result.markers.every((m) => !Object.hasOwn(m, "arrivalNs")));
 });
@@ -85,11 +82,7 @@ test("selected fanout includes all located sinks outside the neighborhood", () =
   assert.equal(spokes[1].toPin, 3);
   assert.ok(spokes.every((s) => s.dash > 0));
   assert.ok(result.focus.some((p) => p[0] === 3 && p[2] === 3));
-  assert.ok(
-    result.labels.some(
-      (l) => l.text === "Fanout spokes · connectivity, not routing",
-    ),
-  );
+  assert.ok(result.labels.some((l) => l.text === "Driver fanout"));
 });
 
 test("unknown positions never acquire a fabricated cell, driver or spoke", () => {

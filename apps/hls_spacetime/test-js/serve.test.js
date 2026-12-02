@@ -14,7 +14,22 @@ test("fresh view directory is independent of repository web/data", async () => {
     const base = `http://127.0.0.1:${server.address().port}`;
     const data = await fetch(base + "/data/index.json");
     assert.deepEqual(await data.json(), { fresh: true });
-    assert.equal((await fetch(base + "/")).status, 200);
+    const reference = await fetch(base + "/viewer-reference.html");
+    assert.equal(reference.status, 200);
+    assert.match(reference.headers.get("content-type"), /text\/html/);
+    assert.match(await reference.text(), /id="workload"/);
+    for (const [page, anchor] of [
+      ["/", ""],
+      ["/workload.html", "#workload"],
+    ]) {
+      const response = await fetch(base + page);
+      assert.equal(response.status, 200);
+      assert.ok(
+        (await response.text()).includes(
+          `href="viewer-reference.html${anchor}"`,
+        ),
+      );
+    }
     assert.equal((await fetch(base + "/data/..%2f..%2fsecret")).status, 404);
   } finally {
     await new Promise((resolve) => server.close(resolve));

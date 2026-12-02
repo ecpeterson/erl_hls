@@ -243,7 +243,13 @@ async function loadDocument(
       model.document.openxc7Computations.arcs.filter(
         (a) => a.timing.basis === "predicted",
       ).length;
-    modelNote.textContent = `nextpnr structural timing · ${predicted} predicted net delays · ${nativeTiming.unresolved_delays} unavailable delay queries. Slice flip-flops use compiled clock constants.${nativeTiming.bram_model_sha256 ? " RAM timing is qualified by primitive configuration." : ""}${nativeTiming.registered_dsp_model_sha256 ? " With both stages enabled, the qualified multiplier transfers MREG to PREG on the following edge." : ""}${nativeTiming.fixed_srl_model_sha256 ? " Fixed-tap SRL timing is qualified by the packed address and clock polarity." : ""}${nativeTiming.carry_di_model ? " Carry DI arcs use placed-site variant maxima." : ""} Per-entry database characterization is unverified.`;
+    const models = [
+      nativeTiming.bram_model_sha256 && "RAM",
+      nativeTiming.registered_dsp_model_sha256 && "registered DSP",
+      nativeTiming.fixed_srl_model_sha256 && "fixed-tap SRL",
+      nativeTiming.carry_di_model && "carry DI",
+    ].filter(Boolean);
+    modelNote.textContent = `nextpnr structural timing · ${predicted} predicted net delays · ${nativeTiming.unresolved_delays} unavailable delay queries${models.length ? ` · primitive models: ${models.join(", ")}` : ""}`;
   }
   const routes = nativeRoutes(model);
   const routeIndex = new Map(
@@ -383,7 +389,7 @@ async function loadDocument(
     : "Device tile coordinates · time flows down";
   $("flat-subtitle").textContent = logical
     ? "Logical addresses — physical placement unmeasured"
-    : "Unique installed cells, counted once";
+    : "Installed cells";
   $("identities").textContent = JSON.stringify(
     {
       build: model.bundle.build,
@@ -394,15 +400,15 @@ async function loadDocument(
     2,
   );
   $("scope").innerHTML =
-    `<p><b>${esc(model.bundle.evidence)}</b> · ${model.bundle.capture.complete ? "complete within declared observer scope" : "incomplete capture"}</p><p>${esc(integrity)}</p><p>The time axis reports clocks. Native wire/PIP locations have schematic spans between them; logical connections remain schematic.</p><details><summary>Reported evidence scope</summary>${(model.document.scope ?? []).map((value) => `<p>${esc(value)}</p>`).join("")}</details><details><summary>Observer coverage</summary>${model.bundle.capture.observers.map((observer) => `<p>${esc(observer.id)}: ${esc(observer.scope)}</p>`).join("")}</details>`;
+    `<p><b>${esc(model.bundle.evidence)}</b> · ${model.bundle.capture.complete ? "complete within declared observer scope" : "incomplete capture"}</p><p>${esc(integrity)}</p><details><summary>Reported evidence scope</summary>${(model.document.scope ?? []).map((value) => `<p>${esc(value)}</p>`).join("")}</details><details><summary>Observer coverage</summary>${model.bundle.capture.observers.map((observer) => `<p>${esc(observer.id)}: ${esc(observer.scope)}</p>`).join("")}</details>`;
   const measurement = model.document.measurement;
   const failed = measurement?.target_met === false;
   notice(
     failed
-      ? `Saved measurement reports a failed ${measurement.target_period_ns} ns target. Execution time is shown in clocks.`
+      ? `Saved measurement reports a failed ${measurement.target_period_ns} ns target.`
       : logical
         ? "Saved logical capture loaded. Physical placement is unmeasured."
-        : "Saved physical capture loaded. Execution time is shown in clocks.",
+        : "Saved physical capture loaded.",
     failed,
   );
   renderNativePath();
@@ -547,7 +553,7 @@ function syncClockControls() {
   input.readOnly = mode !== "manual";
   input.title =
     mode === "manual"
-      ? "Shared hypothetical period; changing it does not change static arc delays"
+      ? "Shared manual period (ns)"
       : "Resolved from the selected period source; choose Manual to override";
   const available = Boolean(state.model?.clockReference);
   $("clock-source").querySelector('option[value="target"]').disabled =
@@ -555,11 +561,16 @@ function syncClockControls() {
   const evidence = state.clockSelection.provenance;
   const basis = evidence
     ? mode === "auto"
-      ? `${evidence.targetPeriodNs} ns target − (${evidence.setupWnsNs} ns WNS). `
-      : `${evidence.targetPeriodNs} ns original constraint. `
+      ? `${evidence.targetPeriodNs} ns target − (${evidence.setupWnsNs} ns WNS)`
+      : `${evidence.targetPeriodNs} ns original constraint`
     : "";
-  $("clock-reference-note").textContent =
-    `${state.clockSelection.label}. ${fallback ? "Requested clock evidence is unavailable; using the shared manual value. " : ""}${basis}This is a reference estimate or assumption, not a measured running clock. One common nanosecond scale is retained across captures; filters do not change the period.`;
+  $("clock-reference-note").textContent = [
+    state.clockSelection.label,
+    fallback && "Clock evidence unavailable",
+    basis,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   $("clock-reference-evidence").hidden = !available;
   $("clock-reference-provenance").textContent = available
     ? JSON.stringify(state.model.clockReference, null, 2)
@@ -676,12 +687,12 @@ function renderMetrics() {
   const { spatial, activity, timing } = metrics;
   $("spatial-summary").textContent =
     spatial?.status === "tile_grid"
-      ? `${spatial.binSizeTiles} × ${spatial.binSizeTiles} tile bins · peak ${spatial.peakBinCells.toLocaleString()} installed cells · ${spatial.occupiedBins} occupied bins · ${spatial.unplacedCells} unplaced. Blue shading counts unique installed cells; it is not capacity utilization or clock activity.`
+      ? `${spatial.binSizeTiles} × ${spatial.binSizeTiles} tile bins · peak ${spatial.peakBinCells.toLocaleString()} installed cells · ${spatial.occupiedBins} occupied bins · ${spatial.unplacedCells} unplaced`
       : "Installed-cell concentration unavailable: no qualified tile coordinates.";
   $("activity-summary").textContent =
-    `${activity.eventSamples.toLocaleString()} recorded operations on ${activity.clocksWithEvents.toLocaleString()} clocks in view · peak ${activity.peakEventsPerClock} operations per clock. Counts follow filters; they are not electrical switching or proof that other clocks were idle.`;
+    `${activity.eventSamples.toLocaleString()} recorded operations on ${activity.clocksWithEvents.toLocaleString()} clocks in view · peak ${activity.peakEventsPerClock} operations per clock`;
   $("timing-summary").textContent =
-    `${state.clockSelection.label}: ${timing.whatIf.elapsedClocks} clocks × ${Number(timing.whatIf.periodNs.toPrecision(12))} ns = ${timing.whatIf.elapsedNs.toLocaleString(undefined, { maximumFractionDigits: 6 })} ns for this window. This reference estimate uses the same period as the scene and whole-step panel; it is not measured elapsed time. Static path delays are not added again.`;
+    `${state.clockSelection.label}: ${timing.whatIf.elapsedClocks} clocks × ${Number(timing.whatIf.periodNs.toPrecision(12))} ns = ${timing.whatIf.elapsedNs.toLocaleString(undefined, { maximumFractionDigits: 6 })} ns estimated`;
   $("metrics").innerHTML =
     `<div><strong>${metrics.interval.elapsedClocks.toLocaleString()}</strong><span>clocks in view</span></div><div><strong>${storage.totalWordClocks.toLocaleString()}</strong><span>logical word-clocks</span></div><div><strong>${installed ? installed.cells.toLocaleString() : "—"}</strong><span>unique installed cells</span></div>`;
   let detail = $("metrics-detail");
@@ -697,11 +708,10 @@ function renderMetrics() {
       : `Wait observations: ${waits.eventSamples.toLocaleString()} on ${waits.clockSamples.toLocaleString()} clocks (${waits.operations.join(", ")}).`;
   detail.textContent =
     `${storage.loadWordClocks.toLocaleString()} load + ${storage.holdWordClocks.toLocaleString()} hold word-clocks · ${storage.policy === "recorded_uses" ? "recorded uses" : "full history"}. ` +
-    "Concurrent words add; this is storage residence, not elapsed time. " +
     waitText +
     (metrics.coverage.completeWithinObserverScope
-      ? " Counts cover the declared observer scope only."
-      : " Incomplete capture: counts cover recorded evidence only.");
+      ? ""
+      : " Incomplete capture.");
 }
 /** Resolve selection seeds without creating an event for an application annotation. */
 function selectionEvents() {
@@ -1165,22 +1175,20 @@ function renderCircuitSummary(layers) {
     return;
   }
   if (!$("computation-circuits").checked) {
-    node.textContent =
-      "Computation circuits hidden; complete evidence retained.";
+    node.textContent = "Computation circuits hidden.";
     return;
   }
   const selectionMessages = {
     no_selection:
       "Select a recorded write or one of its explicit producers to show its circuits.",
-    no_associated_writes:
-      "The selection has no associated recorded write. Circuit overlays belong to writes and their explicit producers.",
+    no_associated_writes: "No recorded writes associated with the selection.",
     outside_window:
       "The selected writes lie outside the displayed clock window.",
   };
   const selectionMessage =
     selectionMessages[state.circuitCache?.selectionState];
   if (selectionMessage) {
-    node.textContent = `${selectionMessage} The complete recording remains loaded; full native evidence is retained.`;
+    node.textContent = selectionMessage;
     return;
   }
   let writes = 0,
@@ -1217,8 +1225,7 @@ function renderCircuitSummary(layers) {
       : "") +
     Object.entries(dispositions)
       .map(([key, value]) => `${value.toLocaleString()} ${key} net arcs`)
-      .join(" · ") +
-    ". Structural fan-in includes unsensitized alternatives. Colors follow the selected legend. Timing color bounds complete source-to-sink paths through the geometry; the filter uses whole-cone bounds. Neither is STA slack or an execution period.";
+      .join(" · ");
 }
 
 /** Native routing is a tile footprint, not a metal-track layout. Solid markers
@@ -1298,7 +1305,7 @@ function drawNativePath(ctx, project, flat = false, labels = null) {
   }
   ctx.font = "10px ui-monospace,monospace";
   ctx.fillStyle = "#ffd3f2";
-  const text = flat ? path.id : `${path.id} static · not cycle-attributed`;
+  const text = flat ? path.id : `${path.id} · static STA`;
   if (labels) labels.add(text, pins[0].x + 6, pins[0].y - 9, 80);
   else ctx.fillText(text, pins[0].x + 6, pins[0].y - 9);
   ctx.globalAlpha = 1;
@@ -1501,12 +1508,12 @@ function renderNativePath() {
     (route) => route.disposition === "partial",
   ).length;
   $("native-path-summary").textContent = path
-    ? `${path.dataDelayNs} ns data = ${path.logicDelayNs} logic + ${path.routeDelayNs} route; slack ${path.slackNs} ns.${path.requiredNs !== undefined ? ` Required ${path.requiredNs} ns, capture setup ${path.setupNs} ns.` : ""} Static STA path; activity at this clock unknown. ` +
+    ? `${path.dataDelayNs} ns data = ${path.logicDelayNs} logic + ${path.routeDelayNs} route; slack ${path.slackNs} ns.${path.requiredNs !== undefined ? ` Required ${path.requiredNs} ns, capture setup ${path.setupNs} ns.` : ""} ` +
       (routes.length
-        ? `${resolved} resolved + ${partial} partial of ${path.arcs.filter((arc) => arc.kind === "net").length} net arcs have branch geometry; partial endpoints retain unknown alternatives. Violet marks native wire tiles; gold marks routing switches. Dotted spans show node connectivity or missing site geometry, not exact metal bends.`
-        : "No routing geometry supplied; dotted segments join placed cells only.")
+        ? `${resolved} resolved + ${partial} partial of ${path.arcs.filter((arc) => arc.kind === "net").length} net arcs with branch geometry.`
+        : "Route geometry unavailable.")
     : state.nativePaths.length
-      ? "Select a saved static path to inspect its ordered combinational logic and routing, independently of this clock's execution."
+      ? "Select a saved static path to inspect its pins."
       : "Native timing-path detail is unavailable for this capture.";
   if (ranking)
     $("native-path-summary").textContent +=
@@ -1517,13 +1524,13 @@ function renderNativePath() {
           const route = state.nativeRoutes.get(`${path.id}/${i}`);
           const arc = path.arcs[i];
           const detail = route
-            ? `${route.disposition} · ${route.pips.length} PIPs · ${route.nodes.length} routed nodes · ${route.excludedPips} PIPs not displayed; gaps: ${route.gaps.map((gap) => (typeof gap === "string" ? gap : JSON.stringify(gap))).join(", ")}`
+            ? `${route.disposition} · ${route.pips.length} PIPs · ${route.nodes.length} routed nodes · ${route.excludedPips} PIPs excluded`
             : arc?.kind === "logic"
               ? "cell logic arc; internal geometry unavailable"
               : arc
                 ? "wire geometry unavailable"
                 : "endpoint";
-          return `<li>${esc(step.pin)}${step.incrementNs === null ? "" : ` · +${step.incrementNs} ns`}<br><span class="muted">${esc(detail)}</span></li>`;
+          return `<li>${esc(step.pin)}${step.incrementNs === null ? "" : ` · +${step.incrementNs} ns`}<br><span class="muted">${esc(detail)}</span>${route?.gaps.length ? `<details><summary>Geometry gaps (${route.gaps.length})</summary><pre>${esc(JSON.stringify(route.gaps, null, 2))}</pre></details>` : ""}</li>`;
         })
         .join("")}</ol>`
     : "";
@@ -1572,7 +1579,7 @@ function renderArrivalDetails(circuits, maximum, summaries, eventOmissions) {
   const count = (key) => summaries.reduce((n, row) => n + (row[key] ?? 0), 0);
   sinkInspector.updateGeometry(circuits);
   $("untimed-summary").textContent =
-    `${count("unknownSegments").toLocaleString()} spans · ${count("unknownMarks").toLocaleString()} pin marks · ${count("unknownRoots").toLocaleString()} roots lack arrival timing. ${eventOmissions.events.toLocaleString()} event overlays and ${eventOmissions.dependencies.toLocaleString()} dependency overlays lack qualified boundary coordinates. These are omitted here; clock planes, event lists and inspectors retain the evidence. Missing timing is not zero.${eventOmissions.staticPath ? " The saved STA path overlay also remains in clock planes because its geometry has no qualified arrival heights." : ""}`;
+    `Missing arrival timing · ${count("unknownSegments").toLocaleString()} spans · ${count("unknownMarks").toLocaleString()} pin marks · ${count("unknownRoots").toLocaleString()} roots. Missing boundary coordinates · ${eventOmissions.events.toLocaleString()} events · ${eventOmissions.dependencies.toLocaleString()} dependencies.${eventOmissions.staticPath ? " STA path lacks arrival heights." : ""}`;
   $("untimed-summary").hidden =
     !count("unknownSegments") &&
     !count("unknownMarks") &&
@@ -1581,7 +1588,7 @@ function renderArrivalDetails(circuits, maximum, summaries, eventOmissions) {
     !eventOmissions.dependencies &&
     !eventOmissions.staticPath;
   $("arrival-summary").textContent =
-    `${arcs.size.toLocaleString()} distinct visible arcs · ${rows.filter((row) => row.schematic).length} schematic endpoint connections (native route geometry incomplete) · ${count("lateRoots")} late roots at the ${$("arrival-budget").value} ns reference period · ${count("unknownRoots")} roots without arrival · ${count("uncapturedRoots")} roots without a following sample. ${count("unknownSegments")} untimed spans and ${count("unknownMarks")} untimed pin marks omitted from arrival view. Showing the first ${Math.min(40, rows.length)} inspection rows; clock planes retain spatial context.`;
+    `${arcs.size.toLocaleString()} distinct visible arcs · ${rows.filter((row) => row.schematic).length} schematic endpoint connections · ${count("lateRoots")} late roots at the ${$("arrival-budget").value} ns reference period · ${count("uncapturedRoots")} roots without a following sample. Showing ${Math.min(40, rows.length)} of ${rows.length} arcs.`;
   $("arrival-table").innerHTML =
     `<table><thead><tr><th>Native arc / pins</th><th>Geometry</th><th>Local ns</th><th>Complete ns</th><th>Below longest ns</th><th>Arrival from → via → latest ns</th></tr></thead><tbody>${rows
       .slice(0, 40)
@@ -1747,20 +1754,16 @@ function buildStackScene() {
     explorer.mode,
   );
   $("analysis-legend").textContent = cutMode
-    ? "Candidate cut: amber before, blue after, gold crossing bits. Original arrival geometry; no new hardware or timing measurement."
-    : "Neighborhood: representative paths to similarly timed nearby sinks; installed logic on a separate reference plane. Driver spokes show connectivity, not routed wires or activity.";
+    ? "Amber · before cut / Blue · after cut / Gold · crossing bit"
+    : "Neighborhood · representative paths";
   $("delay-kind-legend").hidden = cutMode || mode !== "delay-kind";
   $("role-legend").hidden = cutMode || mode !== "role";
   $("arrival-legend").hidden = !arrival;
-  $("arrival-ruler-note").textContent =
-    state.window <= 4
-      ? "Ruler: nanoseconds after each Q reference at quarter-budget intervals; labels yield to clock labels when crowded."
-      : "Minor ruler labels are omitted for windows over four clocks; no computation geometry is omitted.";
   $("urgency-window").disabled = !["criticality", "delay-kind"].includes(mode);
   $("urgency-legend").hidden =
     cutMode || !["criticality", "delay-kind"].includes(mode);
   $("urgency-summary").textContent =
-    `Bright: within ${$("urgency-window").value} ns of the capture-wide longest ${metric === "registered_launch" ? "registered-launch" : "static"} path (${maximum?.toFixed(3) ?? "unknown"} ns). Relative structural margin, not STA slack or congestion.`;
+    `Bright: within ${$("urgency-window").value} ns of the capture-wide longest ${metric === "registered_launch" ? "registered-launch" : "static"} path (${maximum?.toFixed(3) ?? "unknown"} ns).`;
   $("computation-legend").hidden = cutMode || !membershipMode;
   $("direction-legend").hidden = cutMode || mode !== "direction";
   $("direction-ramp").style.background =
@@ -2069,7 +2072,7 @@ function buildStackScene() {
     }
   }
   $("storage-summary").textContent =
-    `${$("full-storage").checked ? "Full storage history" : "Recorded uses only"} · ${loads} loads · ${holds} residence spans · ${result.targets.filter((row) => row.kind === "storage").length.toLocaleString()} spatial links. ${arrival ? "Arrival view shows readiness separately; residence spans retain sampled values." : "Thick links load a value; thin links retain it."}`;
+    `${$("full-storage").checked ? "Full storage history" : "Recorded uses only"} · ${loads} loads · ${holds} residence spans · ${result.targets.filter((row) => row.kind === "storage").length.toLocaleString()} spatial links`;
   const seeds = new Set(selectionEvents().map((e) => e.id));
   const pathIds = new Set(state.trace?.events.map((e) => e.id) ?? []);
   const expanded = $("access-footprints").checked && state.model.catalogue;
@@ -2247,7 +2250,7 @@ function buildStackScene() {
     eventOmissions,
   );
   $("access-summary").textContent =
-    `${glyphs.toLocaleString()} access positions · ${traces} selected dependency links · ${detail === "overview" ? (arrival ? "native pin arrival markers" : "occupied-bin overview (aggregated, not native geometry)") : detail === "routes" ? "schematic routing links and cells; switch markers hidden" : "schematic links, cells, switches and wire tiles"}${mappedOnly() ? " · unmapped geometry hidden; evidence retained" : ""}`;
+    `${glyphs.toLocaleString()} access positions · ${traces} selected dependency links · ${detail === "overview" ? (arrival ? "native pin arrival markers" : "occupied tile bins") : detail === "routes" ? "schematic routing links and cells" : "schematic links, cells, switches and wire tiles"}${mappedOnly() ? " · unmapped geometry hidden" : ""}`;
   if (
     state.computations &&
     $("computation-circuits").checked &&
@@ -2339,7 +2342,7 @@ function drawStack() {
       },
       onContextRestored: () => {
         state.sceneError = null;
-        notice("3D context restored; saved evidence is unchanged.");
+        notice("3D context restored.");
         repaint(true);
       },
     });
@@ -2643,10 +2646,7 @@ function focusStepBoundary(boundary, trace) {
   state.first = boundary.cycle - Math.floor(state.window / 2);
   state.autoFit = true;
   render();
-  if (!events.length)
-    notice(
-      `${boundary.label}: this boundary has no recorded event anchors; no ancestry was inferred.`,
-    );
+  if (!events.length) notice(`${boundary.label}: no recorded event anchors.`);
 }
 
 /** Inspect the prepared sink whose exact pin identity matches the global STA
@@ -2660,10 +2660,7 @@ function inspectClockPath(row) {
     endCycle: step?.end.cycle,
   });
   if (match.status !== "available") {
-    notice(
-      `${match.reason} The global STA report summary remains available.`,
-      true,
-    );
+    notice(match.reason, true);
     return;
   }
   for (const key of ["actor", "activation", "operation", "task"])
@@ -2706,7 +2703,7 @@ function inspectClockPath(row) {
   state.autoFit = true;
   render();
   notice(
-    `Showing a ${state.model.document.openxc7Timing || state.model.document.openxc7Computations ? "nextpnr" : "SDF"} maximizing path to the exact STA-limiting sink at its recorded write C${match.event.cycle}${match.withinStep ? " inside this step" : " outside this step"}. This chain may differ from the native STA path; its activity in this step is not established.`,
+    `Showing a ${state.model.document.openxc7Timing || state.model.document.openxc7Computations ? "nextpnr" : "SDF"} maximizing path to the exact STA-limiting sink at its recorded write C${match.event.cycle}${match.withinStep ? " inside this step" : " outside this step"}.`,
   );
 }
 
@@ -2771,7 +2768,7 @@ function renderInspector() {
   if (state.chain && !state.selected) {
     $("selected-kind").textContent = "Recorded action chain";
     $("selection").innerHTML =
-      `<h3>${esc(state.chain.title)}</h3><p>${esc(state.chain.evidence ?? "Producer-selected action; every connection comes from the recorded graph.")}</p><p>Semantic comparison key: ${esc(state.chain.comparisonKey)}</p>`;
+      `<h3>${esc(state.chain.title)}</h3>${state.chain.evidence ? `<details><summary>Action evidence</summary><p>${esc(state.chain.evidence)}</p></details>` : ""}<p>Semantic comparison key: ${esc(state.chain.comparisonKey)}</p>`;
     $("neighbors").innerHTML = state.trace.boundaryInputs
       .map(
         (edge) =>
@@ -2786,8 +2783,8 @@ function renderInspector() {
     $("selection").innerHTML =
       `<h3>Completion · C${state.annotation.cycle}</h3>` +
       (seeds.length
-        ? `<span class="pill">${seeds.length} recorded contributors</span><p class="evidence-note">Inputs follows every bound endpoint. Only recorded dependencies are shown; numerical and control ancestry may remain partial.</p><dl><dt>Incarnation</dt><dd>${esc(state.annotation.graph_incarnation)}</dd><dt>Contributors</dt><dd>${seeds.map((event) => `${esc(event.id)} · C${event.cycle}`).join("<br>")}</dd></dl>`
-        : '<span class="pill unknown">Ancestry unavailable</span><p class="evidence-note">No recorded endpoint is bound to this observation. Sharing its clock creates no dependency.</p>') +
+        ? `<span class="pill">${seeds.length} recorded contributors</span><dl><dt>Incarnation</dt><dd>${esc(state.annotation.graph_incarnation)}</dd><dt>Contributors</dt><dd>${seeds.map((event) => `${esc(event.id)} · C${event.cycle}`).join("<br>")}</dd></dl>`
+        : '<span class="pill unknown">No bound contributors</span>') +
       `<details><summary>Public record</summary><pre class="muted">${esc(JSON.stringify(state.annotation, null, 2))}</pre></details>`;
     $("neighbors").innerHTML = seeds
       .slice(0, 80)
@@ -2803,15 +2800,14 @@ function renderInspector() {
     const life = state.model.lifetimes.get(state.focusVersion);
     $("selected-kind").textContent = "Stored root";
     $("selection").innerHTML =
-      `<h3>${esc(life.version)}</h3><p>${esc(life.resource)} [${life.address}]</p><p>${esc(life.origin)} root, available C${life.firstCycle}–C${life.endCycle - 1}. No producer before this recording/incarnation is implied.</p><p>${esc(life.continuity)} · ${life.pending.length} pending or retired read request(s).</p><p>${esc(life.evidence)}</p>`;
+      `<h3>${esc(life.version)}</h3><p>${esc(life.resource)} [${life.address}]</p><p>${esc(life.origin)} root, available C${life.firstCycle}–C${life.endCycle - 1}.</p><p>${esc(life.continuity)} · ${life.pending.length} pending or retired read request(s).</p><details><summary>Root evidence</summary><p>${esc(life.evidence)}</p></details>`;
     $("neighbors").innerHTML = life.requests
       .map(
         (id) =>
           `<button data-event="${esc(id)}">Read at C${state.model.events.get(id).cycle}</button>`,
       )
       .join("");
-    $("trace-summary").textContent =
-      "Storage residence is separate from numerical ancestry.";
+    $("trace-summary").textContent = "";
     return;
   }
   if (!state.selected) {
@@ -2828,7 +2824,7 @@ function renderInspector() {
   const lifetimes = selectedLifetimes();
   const path = state.model.document.hardwarePath;
   const physicalPath = path?.events.includes(e.id)
-    ? `<details open><summary>Hardware path · ${esc(path.basis)}</summary><p>${esc(path.description)} Dashed lines on the flat chip connect the sites schematically.</p><ol>${path.steps
+    ? `<details open><summary>Hardware path · ${esc(path.basis)}</summary><p>${esc(path.description)}</p><ol>${path.steps
         .map((step) => {
           const cell = state.model.cells.get(step.cell);
           return `<li><details><summary>${esc(cell.site)} · ${esc(cell.kind)} · ${[step.input, step.output].filter(Boolean).map(esc).join(" → ")}</summary><button type="button" data-cell="${esc(cell.id)}">${esc(cell.id)}</button>${step.net ? `<p>Input net · ${esc(step.net)}</p>` : ""}</details></li>`;
@@ -2836,17 +2832,17 @@ function renderInspector() {
         .join("")}</ol></details>`
     : "";
   $("selection").innerHTML =
-    `<h3>${esc(e.operation)}</h3><span class="pill">${esc(e.actor)}</span> <span class="pill unknown">${esc(d.placement.status.replaceAll("_", " "))}</span><dl><dt>Event</dt><dd>${esc(e.id)}</dd><dt>Task</dt><dd>${esc(e.task)}</dd><dt>Activation</dt><dd>${esc(e.activation)}</dd><dt>Incarnation</dt><dd>${esc(e.incarnation)}</dd><dt>Input versions</dt><dd>${d.inputs.map((v) => `${esc(v.id)} (${esc(v.origin)})`).join(", ") || "None recorded"}</dd><dt>Output versions</dt><dd>${d.outputs.map((v) => esc(v.id)).join(", ") || "None recorded"}</dd>${e.access ? `<dt>Storage</dt><dd>${esc(e.access.resource)} [${e.access.address}] · ${esc(e.access.kind)}</dd>${e.access.mask ? `<dt>Write mask</dt><dd>${esc(e.access.mask)}</dd>` : ""}${e.access.read_mask ? `<dt>Selected read bits</dt><dd>${esc(e.access.read_mask)}</dd>` : ""}` : ""}</dl><p class="evidence-note">${esc(e.evidence)}</p>${physicalPath}${d.inputs
+    `<h3>${esc(e.operation)}</h3><span class="pill">${esc(e.actor)}</span> <span class="pill unknown">${esc(d.placement.status.replaceAll("_", " "))}</span><dl><dt>Event</dt><dd>${esc(e.id)}</dd><dt>Task</dt><dd>${esc(e.task)}</dd><dt>Activation</dt><dd>${esc(e.activation)}</dd><dt>Incarnation</dt><dd>${esc(e.incarnation)}</dd><dt>Input versions</dt><dd>${d.inputs.map((v) => `${esc(v.id)} (${esc(v.origin)})`).join(", ") || "None recorded"}</dd><dt>Output versions</dt><dd>${d.outputs.map((v) => esc(v.id)).join(", ") || "None recorded"}</dd>${e.access ? `<dt>Storage</dt><dd>${esc(e.access.resource)} [${e.access.address}] · ${esc(e.access.kind)}</dd>${e.access.mask ? `<dt>Write mask</dt><dd>${esc(e.access.mask)}</dd>` : ""}${e.access.read_mask ? `<dt>Selected read bits</dt><dd>${esc(e.access.read_mask)}</dd>` : ""}` : ""}</dl>${physicalPath}<details><summary>Event and input evidence</summary><p>${esc(e.evidence)}</p>${d.inputs
       .filter((v) => v.producer === "root")
       .map(
         (v) =>
           `<p class="evidence-note">${esc(v.id)}: ${esc(v.origin)} root. ${esc(v.evidence)}</p>`,
       )
-      .join("")}${lifetimes
+      .join("")}</details>${lifetimes
       .slice(0, 12)
       .map(
         (life) =>
-          `<details open><summary>${esc(life.version)} · storage history</summary><p>${life.firstCycle < life.endCycle ? `Available C${life.firstCycle} to C${life.endCycle - 1}.` : `Availability begins at C${life.firstCycle}, beyond the captured interval.`} ${life.origin === "event" ? "Written by " + esc(life.producer) + "." : esc(life.origin) + " root."}</p><p>${life.holds.length} explicit holds; ${life.requests.length} reads. ${life.lastUseCycle === null ? "No recorded use; hidden from the default storage view." : `Last recorded use at C${life.lastUseCycle}; the default view stops there.`} Persistence between observed operations is residence within the declared capture scope, not an attributed wait.</p>${life.pending.map((p) => `<p class="annotation">${esc(p.status)}: request ${esc(p.event)}, due C${p.dueCycle}</p>`).join("")}<p class="muted">${esc(life.continuity)}</p></details>`,
+          `<details open><summary>${esc(life.version)} · storage history</summary><p>${life.firstCycle < life.endCycle ? `Available C${life.firstCycle} to C${life.endCycle - 1}.` : `Availability begins at C${life.firstCycle}, beyond the captured interval.`} ${life.origin === "event" ? "Written by " + esc(life.producer) + "." : esc(life.origin) + " root."}</p><p>${life.holds.length} explicit holds; ${life.requests.length} reads. ${life.lastUseCycle === null ? "No recorded use." : `Last recorded use at C${life.lastUseCycle}.`}</p>${life.pending.map((p) => `<p class="annotation">${esc(p.status)}: request ${esc(p.event)}, due C${p.dueCycle}</p>`).join("")}</details>`,
       )
       .join(
         "",
@@ -2858,7 +2854,7 @@ function renderInspector() {
 function renderTraceSummary() {
   if (!state.trace) {
     $("trace-summary").textContent = selectionEvents().length
-      ? "Follow inputs or consumers. Chronological neighbours are not dependencies."
+      ? "Follow inputs or consumers."
       : "No recorded dependency endpoints supplied.";
     return;
   }
@@ -2870,7 +2866,7 @@ function renderTraceSummary() {
   $("trace-summary").innerHTML =
     `${state.chain ? "Action corridor" : state.traceDirection === "backward" ? "Inputs" : "Consumers"}: ${state.trace.events.length} recorded operations · ${state.trace.edges.length} dependencies · ${roots.length} root versions` +
     (state.trace.truncated ? " · traversal capped at 1,000 operations" : "") +
-    '<p class="evidence-note">Partial recorded ancestry, not a complete computation or critical path.</p>' +
+    (roots.length ? "<details><summary>Root versions</summary>" : "") +
     roots
       .slice(0, 8)
       .map(
@@ -2880,7 +2876,8 @@ function renderTraceSummary() {
       .join("") +
     (roots.length > 8
       ? `<p>${roots.length - 8} more root versions stop this traversal.</p>`
-      : "");
+      : "") +
+    (roots.length ? "</details>" : "");
 }
 /** Expose complete per-resource coverage and a bounded expandable cell listing. */
 function renderResource() {
@@ -2909,7 +2906,7 @@ function renderResource() {
       })
     : [];
   $("storage-history").innerHTML = histories.length
-    ? `<p>${histories.length} versions of this resource intersect the window. Full histories remain inspectable even when their strands are hidden.</p>` +
+    ? `<p>${histories.length} versions of this resource intersect the window.</p>` +
       histories
         .slice(0, 80)
         .map(
@@ -2925,7 +2922,7 @@ function renderResource() {
     (!state.resource && !state.chain) || !state.model.catalogue;
   $("flat-subtitle").textContent = cells.length
     ? `${cells.length} associated native cells highlighted`
-    : "Unique installed cells, counted once";
+    : "Installed cells";
   $("cell-count").textContent = `(${cells.length})`;
   $("cells").innerHTML =
     cells
@@ -2996,7 +2993,7 @@ function renderChain() {
   $("chain-only").disabled = !chain;
   $("chain-context").disabled = !chain;
   $("chain-summary").textContent = chain
-    ? `${state.trace.connected ? "Recorded source-to-sink paths" : "Unresolved connection: isolated anchors retained"} · ${state.trace.events.length} operations · ${state.trace.focusVersions.length} focused stored versions · ${state.trace.boundaryInputs.length} outside inputs.${chain.targets?.length && $("chain-only").checked && !$("chain-context").checked ? " Primary destination circuitry; other recorded/control circuitry hidden (enable Adjacent input context to show it)." : ""} Destination bit masks limit the display, not the recorded writes. Physical cones show structural alternatives, not gate activity.`
+    ? `${state.trace.connected ? "Recorded source-to-sink paths" : "Unresolved connection: isolated anchors retained"} · ${state.trace.events.length} operations · ${state.trace.focusVersions.length} focused stored versions · ${state.trace.boundaryInputs.length} outside inputs.${chain.targets?.length && $("chain-only").checked && !$("chain-context").checked ? " Primary destination circuitry only." : ""}`
     : (state.chainMatchNote ??
       "Choose a recorded action to follow its value through clock boundaries.");
   if (chain && $("chain-only").checked) {
@@ -3009,8 +3006,12 @@ function renderChain() {
         includeContext: $("chain-context").checked,
       },
     );
-    $("chain-summary").textContent +=
-      ` Residence stops at this action's recorded uses of the displayed fields; global history stays in the inspector.${residence.unresolved.length ? ` ${residence.unresolved.length} field-use masks unresolved; their possible uses are retained.` : ""}${residence.unusedVersions.length ? ` ${residence.unusedVersions.length} versions have no matching recorded use in this action and no residence link.` : ""}`;
+    if (residence.unresolved.length)
+      $("chain-summary").textContent +=
+        ` ${residence.unresolved.length} unresolved field-use masks.`;
+    if (residence.unusedVersions.length)
+      $("chain-summary").textContent +=
+        ` ${residence.unusedVersions.length} versions without a matching field use.`;
   }
   $("chain-milestones").innerHTML = (chain?.milestones ?? [])
     .map((milestone) => {
@@ -3111,11 +3112,6 @@ function setBusy(busy) {
 }
 /** Bind all interactive controls after the static interface exists. */
 function bindControls() {
-  $("help-button").onclick = () => {
-    const open = $("help").hidden;
-    $("help").hidden = !open;
-    $("help-button").setAttribute("aria-expanded", String(open));
-  };
   $("capture").onchange = async () => {
     if (!$("capture").value) return;
     sceneSelection.reset();
@@ -3265,7 +3261,7 @@ function bindControls() {
         : state.model.chains.values().next().value;
       state.chainMatchNote =
         previousView && !matched
-          ? `No matching ${previousView.kind} for ${previousView.key} in this capture. Select another explicitly; no comparison was inferred.`
+          ? `No matching ${previousView.kind} for ${previousView.key} in this capture. Choose another comparison.`
           : null;
       if (initial) {
         chooseChain(initial.id);
@@ -3329,8 +3325,8 @@ function bindControls() {
         showLoadTimings();
         notice(
           expected.render
-            ? "Prepared circuitry loaded. Complete source evidence is retained; displayed timing remains a static bound."
-            : "Complete native routing loaded. Preparing a render index will make subsequent loads cheaper.",
+            ? "Prepared circuitry loaded."
+            : "Native routing loaded.",
         );
       }
     } catch (error) {

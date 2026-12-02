@@ -115,10 +115,7 @@ test("masked writes select logical bits before folding them into physical cells"
   assert.ok(result.cells.every((c) => c.accessed && !c.contextual));
   assert.equal(result.unknownBits, 0);
   assert.equal(result.unplacedBits, 0);
-  assert.match(
-    result.reason,
-    /native enable and switching are not established/,
-  );
+  assert.match(result.reason, /write-mask bits/);
 });
 
 test("zero mask has no physical footprint or unresolved candidates", () => {
@@ -275,7 +272,7 @@ test("selected read bits retain only their actual supported locations", () => {
     [["far", [2]]],
   );
   assert.equal(footprint.cells[0].accessed, true);
-  assert.match(footprint.reason, /not sensitized gate activity/);
+  assert.match(footprint.reason, /read-mask bits/);
 });
 
 test("selected reads reject malformed or empty masks", () => {

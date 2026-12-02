@@ -15,6 +15,12 @@
           <p id="subtitle">Loading the paired implementation replay…</p>
         </div>
         <nav aria-label="Replay views">
+          <a
+            href="viewer-reference.html#workload"
+            target="_blank"
+            rel="noopener"
+            >Viewer reference</a
+          >
           <a id="other-view" hidden></a>
           <a id="transaction" href="./?detail=transaction"
             >C32–C37 transaction ↗</a
@@ -114,38 +120,9 @@
           </article>
         </div>
         <p class="caption">
-          Lines show static connections between primitives selected by the
-          clock’s activity. Drag to orbit. Scroll to zoom. Select a pin or line
-          to inspect a connection. With keyboard focus, use the arrow keys to
-          orbit and + or − to zoom.
+          Drag or use arrow keys to orbit · Scroll or use + / − to zoom · Select
+          a pin or line to inspect
         </p>
-        <details>
-          <summary>How to read the geometry</summary>
-          <p>
-            The floor shows placement and highlights tiles with a known
-            primitive output change at the selected clock. Lines show structural
-            connections selected by that activity. A changed primitive can have
-            several output bits. The replay samples after settling and cannot
-            establish which pin toggled first or which path carried a
-            transition.
-          </p>
-          <p id="vivado-guide">
-            Vivado height accumulates maximum SDF delays from a launch clock
-            pin. Solid net lines pass through the recovered switch tiles, with
-            height interpolated between the two timed pins. Dashed lines join
-            endpoints where the checkpoint branch could not be resolved.
-            Vertical strokes show individual primitive timing arcs.
-          </p>
-          <p id="native-flow-guide">
-            openXC7 placement timing shows both ends of each modeled connection
-            and the delay through each primitive. Horizontal position is the
-            pin’s containing tile. Click a pin to see the other end, or choose
-            Endpoint spans for all schematic connections. nextpnr estimates net
-            delays from placement. Each axis fits its own implementation unless
-            Shared ns scale is selected. Cell pairs retains the synthesis-level
-            logic depth view.
-          </p>
-        </details>
       </section>
       <section id="placement-section" aria-label="Physical activity">
         <div class="section-head">
@@ -213,9 +190,7 @@
         </div>
         <p class="caption">
           <i class="swatch idle"></i> Occupied tile
-          <i class="swatch active"></i> Known output change · brighter tiles
-          contain more changing primitives. Select a tile to inspect it or zoom
-          around it.
+          <i class="swatch active"></i> Known output change
         </p>
       </section>
       <section aria-label="Decoder execution">
@@ -232,10 +207,8 @@
           >
         </div>
         <p class="caption">
-          Source RTL at the rising edge. Each row groups an instance’s pipeline
-          enables and handshakes. Green marks activity, orange marks
-          backpressure and purple marks unknowns. Select a row or clock to
-          inspect its signals.
+          Rising-edge RTL · Green activity · Orange backpressure · Purple
+          unknown
         </p>
         <div class="execution">
           <div id="raster" role="group" aria-label="Instance timeline"></div>
@@ -246,10 +219,7 @@
           </aside>
         </div>
       </section>
-      <footer>
-        Simulation witness · Mapped outputs are sampled after settling, once per
-        clock. The activity masks record known output changes between samples.
-      </footer>
+      <footer>Simulation witness</footer>
     </main>
     <script type="module" src="workload.js"></script>
   </body>

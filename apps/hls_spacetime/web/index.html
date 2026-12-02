@@ -26,100 +26,9 @@
             id="file"
             type="file"
             accept=".json,application/json" /></label
-        ><button id="help-button" aria-expanded="false">How to read</button>
+        ><a href="viewer-reference.html" target="_blank" rel="noopener">Viewer reference</a>
       </div>
     </header>
-    <section id="help" hidden>
-      <strong
-        >Space across each chip layer. Clock cycles along the stack.</strong
-      >
-      <p>
-        This is a 3D scene: orbit changes the viewing direction, pan moves the
-        view, and zoom changes its scale. Layer spacing separates clock cycles
-        without changing their meaning. Opaque objects can hide others behind
-        them; rotate the scene or change the clock window to see what is
-        occluded. Top, Side and 3D restore useful camera directions. Expand
-        scene gives the drawing the full window. The evidence inspector and flat
-        chip panel are optional. Select a recorded operation, then follow its
-        inputs or consumers.
-      </p>
-      <p>
-        Solid cubes mark recorded access positions, not known electrical
-        switching. Distributed accesses follow associated native tile positions;
-        cells sharing a tile can share a mark. Where a write mask identifies
-        bits, the positions follow those selected bits. Read marks may represent
-        whole-word context because the consumed bit subset is unknown: their
-        solid shape does not mean the subset is known. Inspect the access mask
-        and binding details for that distinction. Turning off Distributed
-        accesses groups positions; a group centre is not the location of its
-        computation. Show unmapped participants adds unknown-location context;
-        its position outside the chip is a layout convention. Display filters do
-        not remove operations or their evidence from the recording.
-      </p>
-      <p>
-        In Clock planes view, thicker storage links join a write at C to its Q
-        sample at C+1. Thinner links show residence of the same version between
-        samples; both are opaque in the 3D view. By default, only versions with
-        recorded uses are drawn, ending at their last use. A hold or delayed
-        response does not extend source-word use. Full storage history includes
-        other residence. Hidden does not mean proven dead: unobserved consumers
-        may exist. Selecting a word expands its qualified cells by default; the
-        expansion control can group them again. Residence depends on the
-        declared write coverage and does not establish native enables or
-        exclusive occupancy. All glyph sizes and link thicknesses aid
-        legibility; they are not physical cell dimensions or metal widths.
-      </p>
-      <p>
-        Computation circuits show the native combinational fan-in of recorded
-        writes at their clocks, back to register outputs, constants and explicit
-        boundary gaps. Function colors distinguish data, enables, resets and
-        shared circuitry. Occupied tiles retains the spatial footprint; Wire
-        routes adds retained electrical connections; Routes + switches also
-        marks routing switches. Native wire tiles and PIP order locate the
-        connection, but the drawn spans do not claim a measured metal
-        trajectory. Mux alternatives remain structural context, not observed
-        switching paths. Dim context uses muted colors, not transparency or an
-        X-ray view.
-      </p>
-      <p>
-        Within-clock arrival places old Q sampled at C on the launch reference
-        plane, combinational pins at their latest static arrival, and write C at
-        the next Q/capture plane C+1. Auto STA uses the saved whole-design
-        reference estimate; Original target uses its constraint, and Manual
-        supplies a shared hypothetical period. Missing clock evidence falls back
-        explicitly to the shared manual value, initially 10 ns. The spatial
-        scale per nanosecond stays fixed across matched captures. None is a
-        measured running clock. Late arrivals extend beyond the next reference
-        boundary. Gray links distinguish other-input readiness and
-        ready-to-capture intervals from recorded storage. Logic is shown at
-        output settling time; red marks budget overruns. Geometry without
-        arrival timing is omitted here; clock planes retain its spatial context.
-        Known endpoints with incomplete route geometry stay connected by a thin
-        core with a dashed sleeve. Heights between measured pin endpoints are
-        interpolated along schematic routing chords. These are timing bounds,
-        not a switching trace. Computation + urgency keeps destination hue and
-        brightens complete paths within the chosen distance of the capture-wide
-        longest path. It is not STA slack or a congestion measurement.
-      </p>
-      <p>
-        Register Q → D/control excludes external and constant launches,
-        clock-to-Q and setup. Whole-cone timing includes all source boundaries.
-        Both preserve the full selected cone and use its supplied static timing model.
-        Actor, task and operation filters select work; function and delay
-        filters select its circuits. The prepared viewer loads rendering
-        indexes; the original native graph and records remain separately
-        retained, hash-bound evidence. They need not all be loaded into the
-        browser to render the scene.
-      </p>
-      <p>
-        Native timing path adds an independent pink static STA overlay selected
-        in Chip & resources. Its ordered pins and delays come from a saved
-        report bound to the same build and checkpoint. It does not establish
-        activity or sensitization on a displayed clock, or a dependency on the
-        selected operation. Public completion annotations likewise add no
-        execution edges.
-      </p>
-    </section>
     <div id="notice" role="status">
       Open a prepared saved capture, or prepare the retained example with the
       command in README.
@@ -133,10 +42,8 @@
         <div class="summary">
           <div>
             <span class="eyebrow">SELECTED INTERVAL</span>
-            <h1 id="title">One step, across space and time</h1>
-            <p id="subtitle">
-              Inspect recorded work without rebuilding the application.
-            </p>
+            <h1 id="title">Saved execution</h1>
+            <p id="subtitle"></p>
           </div>
           <div id="metrics"></div>
         </div>
@@ -341,52 +248,27 @@
                 <details class="computation-colors">
                   <summary>Color key</summary>
                   <div id="computation-key"></div>
-                  <p>
-                    Hue follows the destination register across clocks. Colors
-                    are hints, not unique identifiers. Untimed storage keeps its
-                    categorical hue outside timing modes.
-                  </p>
                 </details>
               </div>
-              <p class="legend-note">
-                Routing links join known locations; bends and track offsets are
-                unavailable. Coincident spans are combined, not electrically
-                connected.
-              </p>
               <div id="analysis-legend" hidden></div>
               <div id="delay-kind-legend" hidden>
                 <span><i class="sink-logic"></i>Logic delay</span
                 ><span><i class="sink-net"></i>Net delay</span
-                ><span
-                  >Brightness: near-longest paths · gray: shared categories /
-                  untimed storage</span
-                >
+                ><span>Gray · shared / untimed</span>
               </div>
               <div id="urgency-legend" hidden>
                 <span id="urgency-summary"></span>
               </div>
               <div id="arrival-legend" hidden>
-                <span
-                  >Height: latest static arrival · logic shown at output
-                  settling time · gray: other-input readiness / ready-to-capture
-                  interval · red: budget overrun · missing arrival timing is
-                  omitted</span
-                ><span
-                  >Solid: retained endpoint / routing connectivity · thin core
-                  with dashed sleeve: schematic endpoint connection across
-                  incomplete routing geometry</span
-                >
-                <span id="arrival-ruler-note"></span>
+                <span>Height · static arrival (ns)</span>
+                <span>Gray · readiness</span>
+                <span>Red · over budget</span>
+                <span>Dashed sleeve · incomplete route</span>
               </div>
               <div id="direction-legend" hidden>
                 <span>Source / earlier</span
                 ><i id="direction-ramp" class="timing-ramp"></i
-                ><span>Sink / later →</span
-                ><span class="legend-note"
-                  >Each displayed span restarts the ramp · conflicting
-                  directions / unknown routes stay neutral · connectivity, not
-                  switching</span
-                >
+                ><span>Sink / later →</span>
               </div>
               <span><i class="role-unknown"></i>Unknown</span>
             </div>
@@ -433,9 +315,7 @@
                   aria-label="Interactive chip stack. Choose a click target above. Diamonds select timing sinks; circles select events. Overlapping targets open a keyboard-accessible chooser. Drag to move the camera."
                   tabindex="0"
                 ></canvas>
-                <div class="axis-hint">
-                  CLOCK AXIS<span>Presets restore time orientation</span>
-                </div>
+                <div class="axis-hint">CLOCK AXIS</div>
                 <div id="tooltip" hidden></div>
                 <section
                   id="pick-chooser"
@@ -559,17 +439,8 @@
                     ><input id="cut-full-graph" type="checkbox" /> Show complete
                     input graph</label
                   >
-                  <p class="muted">
-                    Default: longest path and all crossing bits. Estimates
-                    always include the complete eligible input graph.
-                  </p>
                   <p id="cut-summary"></p>
                   <div id="cut-bars" class="cut-bars"></div>
-                  <p class="analysis-key">
-                    Amber: before cut · blue: after cut · gold: crossing bit.
-                    Original arrival heights are retained; no hardware or clock
-                    stages were changed.
-                  </p>
                   <p id="cut-side-inputs"></p>
                   <details open>
                     <summary>Values crossing the cut</summary>
@@ -582,10 +453,6 @@
                         Next cut page
                       </button>
                     </div>
-                  </details>
-                  <details>
-                    <summary>Estimate limits</summary>
-                    <p id="cut-limits"></p>
                   </details>
                 </section>
                 <details id="scenario-panel" class="regional-panel">
@@ -682,18 +549,7 @@
                       ><input id="region-overlay" type="checkbox" /> Show
                       resource map on 3D reference plane</label
                     >
-                    <p class="muted">
-                      Installed allocation and route membership, not capacity
-                      utilization, routing demand, congestion or placement
-                      causality. Counts use complete retained native
-                      populations, independent of the clock window.
-                    </p>
                     <p id="region-selection"></p>
-                    <p class="muted">
-                      Resource selection stays pinned across path and list
-                      filters for comparison; Clear resource selection removes
-                      it.
-                    </p>
                     <button id="region-clear" type="button">
                       Clear resource selection
                     </button>
@@ -732,11 +588,7 @@
                 </details>
                 <div class="sink-kind-legend">
                   <span><i class="sink-logic"></i>Logic</span
-                  ><span><i class="sink-net"></i>Net / transmission</span
-                  ><span
-                    >Strip widths show each arc's local delay; parallel paths
-                    are not added.</span
-                  >
+                  ><span><i class="sink-net"></i>Net / transmission</span>
                 </div>
                 <div
                   id="sink-strip"
@@ -877,12 +729,6 @@
             <details id="arrival-details" class="render-notes" hidden>
               <summary>Arrival and local-delay details</summary>
               <p id="arrival-summary"></p>
-              <p>
-                Lowest relative margins first; local net delay covers the
-                complete connection, not individual PIP spans. Readiness gaps
-                are not extra wire delay. These bounds exclude clock-to-Q,
-                setup, skew and timing exceptions.
-              </p>
               <div id="arrival-table"></div>
             </details>
             <details class="render-notes">
@@ -908,7 +754,7 @@
             <summary class="panel-heading">
               <span class="panel-title">Chip & resources</span>
               <span id="flat-subtitle"
-                >Unique installed cells, counted once</span
+                >Installed cells</span
               >
             </summary>
             <div class="flat-content">
@@ -929,14 +775,13 @@
                 <label>Net <select data-net></select></label>
                 <label>Sink pin <select data-sink></select></label>
                 <p><output aria-live="polite"></output></p>
+                <details data-route-gaps hidden>
+                  <summary>Geometry gaps</summary>
+                  <pre></pre>
+                </details>
                 <canvas width="280" height="128" aria-label="Tile footprint of the selected branch"></canvas>
                 <details><summary>Directed PIPs in path order</summary><ol></ol></details>
               </details>
-              <p class="muted">
-                Gold marks the selected resource’s associated cells, which may
-                be spread across the chip. This is storage placement, not the
-                circuit computing its next value or the wires connecting it.
-              </p>
               <div id="resource-summary">
                 Select an operation to inspect its resource bindings.
               </div>
@@ -1022,12 +867,7 @@
         </section>
         <section class="panel evidence-panel">
           <div class="panel-heading"><h2>Capture scope</h2></div>
-          <div id="scope">
-            <p>
-              Saved observations establish a finite witness, not all-input
-              equivalence.
-            </p>
-          </div>
+          <div id="scope"></div>
           <details>
             <summary>Source identities</summary>
             <pre id="identities"></pre>
@@ -1035,10 +875,6 @@
         </section>
       </aside>
     </main>
-    <footer>
-      <span>HLS Spacetime / storage history</span
-      ><span>Cycle observations · qualified placement · explicit unknowns</span>
-    </footer>
     <script type="module" src="app.js"></script>
   </body>
 </html>

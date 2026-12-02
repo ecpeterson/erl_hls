@@ -2,6 +2,8 @@
 
 The viewer reads `spacetime-view` JSON projections. A projection retains the complete event/version graph and unique placed-cell/binding tables, plus independently recorded public annotations, optional ordered static timing paths and selected native routing topology, evidence scope and content identities. Large native property/SDF tables remain in the source archive. Complete computation publications also retain the native pin/net graph; their prepared rendering derivative lets the browser draw circuits without loading that whole graph. A projection is a browsing index, not a replacement evidence archive or a new measurement.
 
+Open **Viewer reference** from either viewer for an offline guide to the scene, metrics, path inspectors and workload replay. [Viewer reference](viewer-reference.html)
+
 ## Prepare and open
 
 Use Node 22 or later and a browser with WebGL 2. No npm installation or external service is required. For a producer-validated bundle:

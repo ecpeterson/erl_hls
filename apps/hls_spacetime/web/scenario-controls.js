@@ -67,9 +67,7 @@ export function createScenarioControls() {
       );
       $("scenario-content").hidden = false;
       $("scenario-run").disabled = false;
-      status(
-        `${profile.label}. Source obligations are bound to this exact recording.`,
-      );
+      status(profile.label);
     } catch (e) {
       if (ticket === generation) {
         status(e.message);
@@ -154,13 +152,13 @@ export function createScenarioControls() {
         ? scenarioPhysical(index, { changedResources, cut, candidatePeriodNs })
         : null;
       $("scenario-results").innerHTML =
-        `<p>Saved step (${startCycle}, ${endCycle}]: ${endCycle - startCycle} clocks. ${targets.length} public output anchors. Added latency applies to each selected coupled action, once.</p><table><thead><tr><th>Assumption</th><th>Clocks</th><th>Break-even period</th><th>Assumed improvement</th></tr></thead><tbody>${reports.map(({ policy, result, time }) => `<tr><td>${policy === "absorb_gaps" ? "Allow recorded gaps to absorb delay" : "Preserve every recorded dependency gap"}</td><td>${result.candidate ? result.candidate.elapsedCycles : esc(result.status)}</td><td>${number(time.breakEvenCandidatePeriodNs)} ns</td><td>${number(time.improvementPercent)}%</td></tr>`).join("")}</tbody></table><p>Baseline period ${number(baselinePeriodNs)} ns and candidate ${number(candidatePeriodNs)} ns are assumptions. Static path costs are not added again to elapsed time.</p>${reports.map(({ policy, result, time }) => `<p>${policy === "absorb_gaps" ? "Gap absorption" : "Gap preservation"}: ${esc(result.status)}; ${result.intervention.groups} affected groups. ${result.candidate ? `Change: +${result.candidate.deltaCycles} clocks.` : esc(result.reason)} ${time.candidateElapsedNs !== undefined && time.candidateElapsedNs !== null ? `Assumed duration ${number(time.candidateElapsedNs)} ns.` : ""}</p>`).join("")}<p>These are two fixed-work, fixed-order scenarios, not bounds on a resynthesized design. Unknown operand histories, contention and changed branch decisions can invalidate the prediction.</p>`;
+        `<p>Saved step (${startCycle}, ${endCycle}]: ${endCycle - startCycle} clocks. ${targets.length} public output anchors.</p><table><thead><tr><th>Assumption</th><th>Clocks</th><th>Break-even period</th><th>Assumed improvement</th></tr></thead><tbody>${reports.map(({ policy, result, time }) => `<tr><td>${policy === "absorb_gaps" ? "Allow recorded gaps to absorb delay" : "Preserve every recorded dependency gap"}</td><td>${result.candidate ? result.candidate.elapsedCycles : esc(result.status)}</td><td>${number(time.breakEvenCandidatePeriodNs)} ns</td><td>${number(time.improvementPercent)}%</td></tr>`).join("")}</tbody></table>${reports.map(({ policy, result, time }) => `<p>${policy === "absorb_gaps" ? "Gap absorption" : "Gap preservation"}: ${esc(result.status)}; ${result.intervention.groups} affected groups. ${result.candidate ? `Change: +${result.candidate.deltaCycles} clocks.` : esc(result.reason)} ${time.candidateElapsedNs !== undefined && time.candidateElapsedNs !== null ? `Assumed duration ${number(time.candidateElapsedNs)} ns.` : ""}</p>`).join("")}`;
       const untouched = physical?.groups?.notTargeted;
       const modelLabel = model.document.openxc7Timing
         ? "the single nextpnr delay estimate"
         : "independent SDF delay envelopes";
       $("scenario-physical").textContent = untouched
-        ? `${untouched.counts.aboveCandidatePeriod} known bounds outside the selected change exceed the assumed ${candidatePeriodNs} ns period. The largest is ${number(untouched.largestKnown?.delayNs)} ns at ${untouched.largestKnown?.pinName ?? "unknown"}. These bounds use ${modelLabel}. ${physical.coverage.writeBitOccurrences.unknown.toLocaleString()} requested write-bit occurrences are unmapped. A changed placement needs its own timing report.`
+        ? `${untouched.counts.aboveCandidatePeriod} known bounds outside the selected change exceed the assumed ${candidatePeriodNs} ns period. The largest is ${number(untouched.largestKnown?.delayNs)} ns at ${untouched.largestKnown?.pinName ?? "unknown"}. These bounds use ${modelLabel}. ${physical.coverage.writeBitOccurrences.unknown.toLocaleString()} requested write-bit occurrences are unmapped.`
         : "Complete prepared physical evidence unavailable; no clock feasibility assessment.";
       $("scenario-evidence").innerHTML =
         `<p>${profile.unknowns.map((row) => esc(typeof row === "string" ? row : `${row.kind}: ${row.disposition ?? JSON.stringify(row)}`)).join("<br>")}<br>Selected ancestry root versions: ${esc(JSON.stringify(reports[0].result.rootCoverage?.counts ?? {}))}</p><ul>${profile.evidence.map((e) => `<li>${esc(e.description)}<br><code>${esc(e.path)}</code></li>`).join("")}</ul>`;
@@ -169,12 +167,10 @@ export function createScenarioControls() {
       )
         ? "conditional"
         : "unavailable";
-      status(
-        "Scenario computed. The measured recording and displayed routes are unchanged.",
-      );
+      status("Conditional scenario computed.");
     } catch (e) {
       $("scenario-results").textContent = e.message;
-      status("Scenario unavailable; no prediction was accepted.");
+      status("Scenario unavailable.");
     }
   };
   for (const id of [
