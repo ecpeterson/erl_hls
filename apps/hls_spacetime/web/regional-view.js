@@ -387,7 +387,7 @@ export function regionalScene(
   }
   if (result.focus.length)
     result.labels.push({
-      text: "Regional native counts · placement and routing, not congestion",
+      text: "Regional resource counts",
       position: result.focus[0],
     });
   result.summary = {

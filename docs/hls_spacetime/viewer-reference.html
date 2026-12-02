@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Viewer reference · HLS Spacetime</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 1rem/1.55 system-ui, sans-serif; max-width: 72ch; margin: 2rem auto; padding: 0 1.25rem 3rem; }
+    nav ul { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; }
+    h2 { border-bottom: 1px solid GrayText; margin-top: 2rem; }
+    dt { font-weight: 650; }
+    dd { margin: .15rem 0 1rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>HLS Spacetime viewer reference</h1>
+  <nav aria-label="Reference topics">
+    <ul>
+      <li><a href="#scene">Scene and storage</a></li>
+      <li><a href="#clocks">Clocks and window metrics</a></li>
+      <li><a href="#paths">Circuits and paths</a></li>
+      <li><a href="#regions">Regional resources</a></li>
+      <li><a href="#estimates">Cuts and latency scenarios</a></li>
+      <li><a href="#workload">Workload replay</a></li>
+    </ul>
+  </nav>
+
+  <h2 id="scene">Scene and storage</h2>
+  <dl>
+    <dt>Clock planes and access marks</dt>
+    <dd>Each layer shows one clock. The two chip axes are device tile coordinates where placement is available. Logical captures use resource and address lanes. A solid cube marks a recorded access. Several cells can occupy the same tile. Grouping distributed accesses puts the mark at the group centre. Unmapped participants appear on a separate rail. Glyph dimensions and line widths are chosen for visibility.</dd>
+    <dt>Read and write masks</dt>
+    <dd>A write mask selects the stored bits written at the edge. A recorded read mask identifies consumed bits. A read with an unknown mask shows the whole word as context. Gold on the flat chip highlights the storage cells associated with the selected resource. These bindings locate stored values. Identifying gate transitions, native enables or the circuit that produced a value requires separate evidence.</dd>
+    <dt>Loads and residence</dt>
+    <dd>A thick link joins a write at C to its Q sample at C+1. A thin link follows the same version between samples. The default view stops at its last recorded use. Holds and delayed responses do not extend that use. Full storage history includes unused versions and residence through replacement, reset or the capture boundary. A root marks the limit of the recorded producer history. Gaps in observation leave other consumers and causes of waits unknown.</dd>
+    <dt>Inputs, consumers and actions</dt>
+    <dd>Traversal follows recorded dependencies from the selected operation or the bound endpoints of a public annotation. An annotation with no bound endpoint supplies a timeline marker only. Sharing a clock or location establishes no causal relation. Action milestones navigate existing events. Destination masks focus the display on selected write bits. In chain-only mode, residence ends at that action’s uses of the field. Adjacent input context adds the immediate outside inputs.</dd>
+    <dt>Camera and selection</dt>
+    <dd>Orbit to reveal occluded objects, pan to move the view and zoom to change scale. Top, Side and 3D reset the direction. Dim context mutes colors while preserving depth. Click targets pick the selected class, even behind opaque geometry. Overlapping targets open a chooser. Filters change the display. Prepared rendering indexes retain a hash binding to the source records on disk. The inspector shows the recording’s observer scope and any incomplete coverage. A simulation supplies a witness for the exercised inputs.</dd>
+  </dl>
+
+  <h2 id="clocks">Clocks and window metrics</h2>
+  <dl>
+    <dt>Reference period and estimated time</dt>
+    <dd>Auto STA uses the implementation’s global target period minus worst setup slack. Original target uses the constraint. Manual supplies a hypothetical period shared across captures, initially 10 ns. If the requested clock evidence is unavailable, the viewer labels the manual fallback. The nanosecond scale is common across matched captures. The period is independent of the visible paths and filters. Measuring a running clock requires a separate observation.</dd>
+    <dt>Elapsed clocks, word-clocks and waits</dt>
+    <dd>Elapsed clocks are the length of the half-open clock window. Its time estimate multiplies that count by the selected period once. Word-clocks add concurrent logical words across adjacent samples. A one-clock view has no such links. Activity counts recorded operations, occupied clocks and peak operations per clock under the active filters. Wait counts use explicitly classified events and distinct clocks. An empty clock can reflect missing observations.</dd>
+    <dt>Whole application step</dt>
+    <dd>The step runs from the preceding completion to the selected completion across the whole recording interval, independent of scene filters. Auto STA uses each implementation’s own reference. The schedule and clock contributions split the estimated duration change. Completion milestones may overlap. Following a milestone traverses its recorded anchors. Following the worst setup endpoint opens the associated write’s structural maximizing chain, which can differ from the path in the STA report.</dd>
+  </dl>
+
+  <h2 id="paths">Circuits and paths</h2>
+  <dl>
+    <dt>Structure and routing geometry</dt>
+    <dd>A recorded write selects its native combinational fan-in, including mux alternatives. Occupied tiles groups the footprint. Routing connectivity adds schematic connections, and switch detail marks programmable interconnect points (PIPs). Wire tiles and ordered switches locate electrical connections at tile resolution. The drawn spans interpolate between known positions. Coincident spans can share a mark while belonging to different nets. Metal bends, track offsets and path sensitization require additional evidence.</dd>
+    <dt>Within-clock arrival</dt>
+    <dd>Old Q at C sets the launch plane. The next Q plane at C+1 is the capture reference for write C. Pin height is latest static arrival. Logic appears at output settling time. Gray intervals show an early input waiting for other inputs or a ready value awaiting capture. Red marks a budget overrun, which may extend beyond the next plane. For windows up to four clocks, the ruler marks quarter-period intervals where labels fit.</dd>
+    <dd>Solid spans follow retained connectivity. A thin core with a dashed sleeve bridges known endpoints where native geometry is incomplete. The openXC7 interval view omits missing route segments. Interpolated height along a route apportions the endpoint delay for drawing. Missing arrival timing has no height. Clock planes and inspectors retain the available spatial and timing records.</dd>
+    <dt>Timing scope and color</dt>
+    <dd>Register Q → D/control counts combinational paths launched from register outputs. Whole cone also admits ports and constants. These bounds exclude clock-to-Q, setup, skew and timing exceptions. Vivado cone bounds use independent SDF arc maxima. The openXC7 model supplies one nextpnr estimate per arc. Timing requires both a qualified launch and known arc costs.</dd>
+    <dd>Function colors distinguish data, enables, resets and shared logic. Sub-computation hue follows a destination across clocks and can repeat. Computation + urgency brightens complete paths within the selected distance of the capture-wide longest path. Logic / net + urgency also distinguishes delay kind, with shared categories and untimed storage in gray. The minimum-delay filter applies to the cone. Flow direction restarts its ramp on each displayed span. Unknown or conflicting directions stay neutral.</dd>
+    <dt>Ranked sinks and delay strip</dt>
+    <dd>Gap is the slowest known visible sink delay minus the row’s longest delay. The urgency comparison uses the capture-wide population. STA slack instead compares arrival with a timing requirement. The strip shows one representative maximizing chain and sizes each segment by its local arc delay. Parallel alternatives are separate. Zero-delay arcs remain in the ordered list. An all-zero chain uses equal widths. A net delay covers the complete connection.</dd>
+    <dt>Native timing path</dt>
+    <dd>The saved setup report supplies an independent static overlay. Pink marks logic cells, violet marks native wire tiles, and gold marks switches. Dashed or dotted spans join known locations or bridge missing site geometry. A partially resolved branch can have other unknown attachments. An intra-site geometry gap means the shape through the site is unavailable, even when the pin-to-node attachment is known. The report binds to the build and checkpoint. Activity on any displayed clock requires a separate witness.</dd>
+    <dt>openXC7 primitive models</dt>
+    <dd>Slice flip-flops use compiled clock constants. The capture lists the available primitive models. The RAM model depends on configuration. For a qualified multiplier with both stages enabled, MREG feeds PREG across the following clock edge. The fixed-tap SRL model depends on packed address and clock polarity. Carry DI arcs use placed-site variant maxima. Individual database entries lack independent characterization.</dd>
+  </dl>
+
+  <h2 id="regions">Regional resources</h2>
+  <p>Installed-cell concentration bins each unique placed cell once. Blue intensity scales to the view’s peak. Regional maps count installed cells, distinct used switches or distinct nets in half-open tile bins. A net counts once in every region it visits. The color scale and totals use the retained device population across all clocks. Empty bins have no retained contributors. Assessing free capacity, demand or congestion requires additional device data.</p>
+  <p>A path neighborhood selects similarly timed sinks in the representative path’s bounding box plus the chosen tile padding. Each qualifying cone and sink contributes a representative chain, including when several chains tie. The context plane shows nearby installed cells. Driver spokes connect known fanout pins. Pale dots mark family cells or entire nets touching family paths, including other fanout branches. Other / unattributed groups contributors outside those paths. A selected net’s outline follows its known footprint across regions. A selected cell or net stays pinned until cleared.</p>
+
+  <h2 id="estimates">Cuts and latency scenarios</h2>
+  <dl>
+    <dt>Candidate register cut</dt>
+    <dd>The cut keeps each combinational cell intact. The default drawing shows the longest path and crossing bits at their original arrival heights. Both estimates use the complete eligible graph. Stage 2 starts at the crossing drivers and recomputes the remaining delay. Each eligible launch-to-sink path crosses once. Direct-source bypasses and external inputs entering stage 2 need alignment. Constant crossings need no storage.</dd>
+    <dd>The bit count is a register lower bound for this sink. It excludes actor state, tags, valid/reset, other outputs and surrounding control. Both stages reuse current routing delays and omit new clock and register costs. Actor reissue interval and achieved clock period require implementation evidence.</dd>
+    <dt>Added actor latency</dt>
+    <dd>The scenario adds latency once per selected coupled action, holds work and order fixed, and compares absorbing recorded gaps with preserving them. Duration uses the assumed baseline and candidate periods. Changed contention, branch choices, operand histories or placement may invalidate the estimate. A new implementation needs its own timing report.</dd>
+  </dl>
+
+  <h2 id="workload">Workload replay</h2>
+  <dl>
+    <dt>Placement and decoder execution</dt>
+    <dd>Brighter tiles contain more primitives with known output changes in the selected window. Select a tile to inspect its primitives or centre the zoom. A source-instance link comes from hierarchy or a uniquely scoped named output. Each decoder row groups an instance’s pipeline enables and handshakes at the rising clock edge. Select a row or clock for its signals.</dd>
+    <dt>Signal flow and activity</dt>
+    <dd>The floor highlights tiles with a known primitive output change at the selected clock. Lines are structural connections admitted by the activity filter. Both primitives changing requires changes at both ends. Changing driver includes fanout to stable consumers. Named output-bit masks refine the driver selection where available. Other rows use whole-primitive changes. The simulation samples once per clock after settling. Within-clock switching order, glitches and the path carrying a transition remain unknown.</dd>
+    <dt>Vivado and openXC7 geometry</dt>
+    <dd>Vivado height accumulates maximum SDF delays from a launch clock pin. Solid net lines visit recovered switch tiles, dashed spans bridge unresolved branches, and vertical strokes show primitive timing arcs. openXC7 routed mode follows sink switch tiles and uses nextpnr post-route SDF. Permuted LUT inputs use bound switches when supplied and placement estimates otherwise. Select a connection to see its delay source.</dd>
+    <dd>In openXC7 placement mode, pins appear at their containing tiles and net delays are estimated from placement. Select a placed pin to reveal its other endpoint or use Endpoint spans to see all schematic connections. Cell pairs uses combinational logic depth. Each implementation fits its own vertical axis unless Shared ns scale is enabled. Drag or use the arrow keys to orbit the displayed scenes. Scroll or press + or − to zoom.</dd>
+  </dl>
+</main>
+</body>
+</html>

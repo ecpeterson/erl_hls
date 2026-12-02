@@ -443,7 +443,6 @@ async function init() {
   for (const b of Object.keys(colors)) {
     byId(b).hidden = byId(b + "-flow").hidden = !replay.backends[b];
   }
-  byId("vivado-guide").hidden = !replay.backends.vivado;
   if (replay.title) {
     document.querySelector("h1").textContent = replay.title;
     document.title = replay.title + " · Spacetime";
@@ -493,7 +492,7 @@ async function init() {
             ". "
           : "") +
         fmt(info.scoped) +
-        " cells link to a source instance by hierarchy or a uniquely scoped named output.";
+        " cells linked to source instances.";
       byId(b).querySelector("canvas").onclick = (e) => {
         const m = maps[b];
         if (m) {

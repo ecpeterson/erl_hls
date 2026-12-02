@@ -98,7 +98,7 @@ export function neighborhoodScene(
       );
     result.focus.push(...corners);
     result.labels.push({
-      text: "Placed neighborhood · context, not activity",
+      text: "Placed neighborhood",
       position: corners[0],
       alternatives: corners,
     });
@@ -161,7 +161,7 @@ export function neighborhoodScene(
   if (anchor)
     result.labels.push({
       text: origin
-        ? "Fanout spokes · connectivity, not routing"
+        ? "Driver fanout"
         : "Fanout sinks · driver location unknown; no connecting spokes",
       position: anchor,
     });

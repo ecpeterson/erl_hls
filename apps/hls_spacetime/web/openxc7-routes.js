@@ -39,15 +39,18 @@ export function showOpenxc7Routes(panel, index) {
   const netSelect = panel.querySelector("[data-net]"),
     sinkSelect = panel.querySelector("[data-sink]");
   const summary = panel.querySelector("output"),
-    switches = panel.querySelector("ol");
+    switches = panel.querySelector("ol"),
+    gaps = panel.querySelector("[data-route-gaps]");
   const canvas = panel.querySelector("canvas"),
     context = canvas.getContext("2d");
   panel.querySelector("[data-net-count]").textContent =
     index.packedNetCount === undefined
       ? `${index.nets.size} nets captured`
       : `${index.nets.size} of ${index.packedNetCount} packed nets captured`;
+  /** Draw the selected native branch and expose its reported geometry gaps. */
   function chooseSink() {
     switches.replaceChildren();
+    gaps.hidden = true;
     context.clearRect(0, 0, canvas.width, canvas.height);
     const net = index.nets.get(netSelect.value).net;
     const driver = net.pin_attachments.find((pin) => pin.direction === "OUT");
@@ -56,10 +59,15 @@ export function showOpenxc7Routes(panel, index) {
       return;
     }
     const route = nativeConnection(index, net.id, driver.pin, sinkSelect.value);
-    summary.textContent = [
-      `${driver.pin} → ${sinkSelect.value} · ${route.disposition}`,
-      ...route.gaps.map((gap) => gap.reason),
-    ].join(" · ");
+    summary.textContent = `${driver.pin} → ${sinkSelect.value} · ${route.disposition}`;
+    if (route.gaps.length) {
+      gaps.querySelector("pre").textContent = JSON.stringify(
+        route.gaps,
+        null,
+        2,
+      );
+      gaps.hidden = false;
+    }
     for (const pip of route.pips) {
       const row = document.createElement("li");
       row.textContent = pip.id;

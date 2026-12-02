@@ -129,14 +129,14 @@ export function eventFootprint(model, eventId, { displayMask } = {}) {
     unknownBits: consideredBits,
     reason:
       displayMask !== undefined
-        ? "Displayed destination subset of the recorded full write; omitted bits remain in the evidence. This is not a sensitized path selection."
+        ? "Displayed destination subset of the recorded write."
         : write
-          ? "Logical write-mask bits at qualified stored-value locations; native enable and switching are not established."
+          ? "Recorded write-mask bits."
           : selectedRead
-            ? "Recorded selected operational read bits at qualified stored-value locations; not sensitized gate activity."
+            ? "Recorded read-mask bits."
             : access.kind === "hold"
-              ? "Whole-word storage context; a hold is not a computation or read."
-              : "Whole-word storage context; the consumed read-bit subset is unknown.",
+              ? "Whole-word hold."
+              : "Whole-word context (read mask unknown).",
   });
   if (!consideredBits) return result;
   const bindingBits = placement.binding?.bits ?? [];

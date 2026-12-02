@@ -156,10 +156,8 @@ export function createSceneSelection({ onChoose, onOverlay }) {
       );
       $("pick-summary").textContent =
         mode === "navigate"
-          ? "Drag to orbit; Shift-drag to pan. Clicks do not select."
-          : `${new Set(projected.map((hit) => hit.target.id)).size.toLocaleString()} visible targets · ${mode === "sinks" ? "hover to reveal diamonds" : mode === "storage" ? "hover a storage span" : "hover to reveal circles"} · overlaps open a chooser`;
-      $("pick-summary").title =
-        "Targets are screen overlays, including those behind opaque geometry. Zoom in to separate nearby targets. Only the selected target class receives clicks.";
+          ? "Navigation only"
+          : `${new Set(projected.map((hit) => hit.target.id)).size.toLocaleString()} visible targets`;
     },
     hover(pointer) {
       if (choices.length) return;

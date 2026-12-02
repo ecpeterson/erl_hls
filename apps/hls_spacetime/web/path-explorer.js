@@ -108,6 +108,7 @@ export function createPathExplorer(onChange, chooseSink) {
       change();
       invalidate();
     };
+  /** Show the qualifying sinks, shared circuitry and selected driver fanout. */
   function familyDetails() {
     const members = neighborhood?.members ?? [],
       counts = neighborhood?.summary ?? {};
@@ -117,10 +118,10 @@ export function createPathExplorer(onChange, chooseSink) {
     );
     const cells = neighborhood?.cells ?? [];
     $("family-summary").textContent = neighborhood?.region
-      ? `${members.length} similar timed sinks with placed endpoints in the selected path’s bounding box + ${paddingTiles} tiles; ±${marginNs} ns from the selected sink. ${cells.filter((c) => c.kind === "family").length} path cells and ${cells.filter((c) => c.kind === "context").length} other installed cells in that region. Context is placement, not observed activity or congestion.`
+      ? `${members.length} similar timed sinks with placed endpoints in the selected path’s bounding box + ${paddingTiles} tiles; ±${marginNs} ns from the selected sink. ${cells.filter((c) => c.kind === "family").length} path cells and ${cells.filter((c) => c.kind === "context").length} other installed cells in that region.`
       : "A known selected path with located native endpoints is needed to define a neighborhood.";
     $("family-coverage").textContent =
-      `${counts.visibleSinks ?? 0} visible sinks: ${counts.knownSinks ?? 0} known timing, ${counts.unknownSinks ?? 0} unknown, ${counts.outsideScopeSinks ?? 0} outside the launch scope. Across those groups, ${counts.unlocatedSinks ?? 0} lack coordinates. ${counts.sharedArcs ?? 0} native arcs are shared by multiple family members. One representative chain per qualifying cone/sink; tied alternatives are not exhaustively enumerated.`;
+      `${counts.visibleSinks ?? 0} visible sinks: ${counts.knownSinks ?? 0} known timing, ${counts.unknownSinks ?? 0} unknown, ${counts.outsideScopeSinks ?? 0} outside the launch scope. Across those groups, ${counts.unlocatedSinks ?? 0} lack coordinates. ${counts.sharedArcs ?? 0} native arcs are shared by multiple family members.`;
     $("family-list").innerHTML =
       `<table><thead><tr><th>Similar sink</th><th>ns</th><th>Shared arcs</th></tr></thead><tbody>${members
         .slice(page * PAGE, (page + 1) * PAGE)
@@ -140,9 +141,10 @@ export function createPathExplorer(onChange, chooseSink) {
     $("family-driver").value = driverPin === null ? "" : String(driverPin);
     const driver = drivers.find((r) => r.pin === driverPin);
     $("family-driver-summary").textContent = driver
-      ? `${driver.name}: ${driver.totalSinkPins} represented sink pins, ${driver.familySinkPins} on family paths; ${driver.sinks.filter((r) => r.point && !r.insideRegion).length} outside the region, ${driver.sinks.filter((r) => !r.point).length} unlocated. Spokes join native pin locations; they are not routed wire geometry or activity.`
-      : "Choose a driver to see every represented consumer, including those outside this region and outside the displayed paths.";
+      ? `${driver.name}: ${driver.totalSinkPins} represented sink pins, ${driver.familySinkPins} on family paths; ${driver.sinks.filter((r) => r.point && !r.insideRegion).length} outside the region, ${driver.sinks.filter((r) => !r.point).length} unlocated.`
+      : "Choose a driver to inspect its fanout.";
   }
+  /** Show the selected cut estimate, crossing signals and alignment requirements. */
   function cutDetails() {
     const known = cut?.status === "known",
       crossings = cut?.crossings ?? [];
@@ -150,19 +152,17 @@ export function createPathExplorer(onChange, chooseSink) {
     after = new Set(cut?.afterArcIds ?? []);
     if (!crossings.some((r) => r.fromPin === cutPin)) cutPin = null;
     $("cut-summary").textContent = known
-      ? `Retained-delay estimate: stage 1 ${ns(cut.stage1DelayNs)} ns · stage 2 ${ns(cut.stage2DelayNs)} ns. ${cut.signalBits} nonconstant native bits require storage at the proposed boundary (${crossings.length} crossing signals). Whole combinational cells stay together; the second stage is recomputed across the complete eligible fan-in.`
+      ? `Storage lower bound · ${cut.signalBits} nonconstant bits · ${crossings.length} crossing signals`
       : `Cut estimate unavailable: ${cut?.reason ?? cut?.reasons?.join(", ") ?? "select a known sink"}.`;
-    $("cut-limits").textContent =
-      "This is a hypothetical cut in the selected sink’s input graph, not a design change. Bit count is a register lower bound; actor context, valid/reset, other outputs and control are excluded. Delays reuse current routing and exclude new register/clock overhead. Actor reissue interval and achieved clock period are unknown.";
     const sideInputs = cut?.sideInputs ?? [];
     $("cut-side-inputs").textContent = known
-      ? `${cut.alignmentSourceBits} direct-source bypass bits need alignment storage. Every eligible launch-to-sink path crosses once. ${sideInputs.filter((r) => r.kind === "external").length} external and ${sideInputs.filter((r) => r.kind === "constant").length} constant side inputs lie outside this timing scope; ${sideInputs.filter((r) => r.alignmentRequired).length} external inputs feeding stage 2 still need alignment. The surrounding actor protocol is not qualified.`
-      : "Unknown timing or unsupported graph structure prevents a complete numeric estimate.";
+      ? `${cut.alignmentSourceBits} direct-source bypass bits need alignment storage. ${sideInputs.filter((r) => r.kind === "external").length} external and ${sideInputs.filter((r) => r.kind === "constant").length} constant side inputs lie outside this timing scope; ${sideInputs.filter((r) => r.alignmentRequired).length} external inputs feeding stage 2 still need alignment.`
+      : "";
     const a = known ? cut.stage1DelayNs : 0,
       b = known ? cut.stage2DelayNs : 0,
       max = Math.max(a, b, 0.001);
     $("cut-bars").innerHTML = known
-      ? `<div><span>Stage 1</span><i style="width:${(80 * a) / max}%;background:${CUT_COLORS.before}"></i><b>${ns(a)} ns</b></div><div><span>Stage 2</span><i style="width:${(80 * b) / max}%;background:${CUT_COLORS.after}"></i><b>${ns(b)} ns</b></div>`
+      ? `<div><span>Stage 1 estimate</span><i style="width:${(80 * a) / max}%;background:${CUT_COLORS.before}"></i><b>${ns(a)} ns</b></div><div><span>Stage 2 estimate</span><i style="width:${(80 * b) / max}%;background:${CUT_COLORS.after}"></i><b>${ns(b)} ns</b></div>`
       : "";
     cutPage = Math.max(
       0,

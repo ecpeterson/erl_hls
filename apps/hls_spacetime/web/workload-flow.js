@@ -159,8 +159,8 @@ function showFlowCoverage(article, backend, timing, model, groups) {
     details.append(p);
   };
   if (!timing) {
-    summary.textContent = "Coverage · pin timing unavailable";
-    note("This capture supplies placement and cell-pair logic depth.");
+    summary.textContent = "Capture coverage";
+    note("Pin timing unavailable.");
     return;
   }
   const total = timing.nonclockConnections ?? timing.dataConnections;
@@ -171,8 +171,8 @@ function showFlowCoverage(article, backend, timing, model, groups) {
   if (backend === "openxc7") {
     note(
       model.offsets
-        ? "One nextpnr delay estimate per timed connection. Independent fast and slow corners are unavailable."
-        : "One placement-based delay estimate per timed connection. Routed switch geometry and independent timing corners are unavailable.",
+        ? "Timing model · nextpnr routed estimate"
+        : "Timing model · nextpnr placement estimate",
     );
     if (timing.omittedLaunches) {
       const { constant = 0, io = 0, other = 0 } = timing.omittedLaunches;
@@ -186,7 +186,6 @@ function showFlowCoverage(article, backend, timing, model, groups) {
         `${format(timing.unobservedConnections)} additional connections lack a replay endpoint.`,
       );
   } else {
-    note("Height uses the maximum delay in the captured Vivado SDF.");
     const omitted = total - model.nets;
     if (omitted > 0)
       note(`Connections without a modeled launch · ${format(omitted)}`);
@@ -200,8 +199,8 @@ function showFlowCoverage(article, backend, timing, model, groups) {
   }
   note(
     timing.outputActivity
-      ? `Activity is sampled on ${format(timing.outputActivity.count)} named output bits. Other rows use primitive-level changes.`
-      : "Rows use whole-primitive changes. This capture has no per-output-bit activity masks.",
+      ? `Named output bits sampled · ${format(timing.outputActivity.count)}`
+      : "Activity coverage · whole primitives only",
   );
   if (timing.identityBuffers) {
     const folded = timing.foldedGround?.cells ?? 0;
@@ -215,7 +214,7 @@ function showFlowCoverage(article, backend, timing, model, groups) {
   const internal = groups?.filter(({ kind }) => kind !== "OBUF");
   if (internal?.length) {
     note(
-      "Changed primitives with no outgoing timed connection in this capture, including unconsumed outputs. One instance per type is listed.",
+      "Changed primitives without outgoing timed connections (count and example)",
     );
     const list = document.createElement("ul");
     for (const { kind, count, example } of internal) {
@@ -280,13 +279,6 @@ export async function createFlow(replay, catalogs, asset) {
     option.disabled = option.hidden;
   }
   mode.value = routed ? "routes" : nativeTiming ? "pins" : "depth";
-  if (routed) {
-    document.getElementById("native-flow-guide").textContent =
-      "openXC7 lines follow each sink’s switch tiles on the routed checkpoint. Select a line for its pins and delay source. " +
-      (routed.routedLutTiming
-        ? "Height accumulates nextpnr’s post-route SDF using the bound switches for resolved LUT input permutations."
-        : "Height accumulates nextpnr’s post-route SDF, including placement estimates for permuted LUT inputs.");
-  }
   const vendorLane = replay.flow.vivado?.stateLane;
   const filter = document.getElementById("flow-filter");
   if (routed?.directOperand && replay.flow.vivado?.directOperand) {
@@ -720,18 +712,9 @@ export async function createFlow(replay, catalogs, asset) {
                 : " estimated pin connections · ") +
               format(local) +
               " cell arcs"
-            : " connected cell pairs") +
-        (activity ? " · observed output bits where available" : "");
+            : " connected cell pairs");
       p.article.querySelector(".flow-selection").textContent =
-        nets || local
-          ? b === "vivado" || (routed && timed)
-            ? "Switch tiles and primitive arcs · height in nanoseconds"
-            : timed
-              ? mode.value === "pins"
-                ? "Select a placed pin to reveal its endpoint connection."
-                : "Dashed spans connect placed pins. Wire routes are unknown."
-              : "Schematic cell pairs · height in combinational levels"
-          : "No connections match the activity filter at this clock.";
+        nets || local ? "" : "No connections match the activity filter at this clock.";
     }
     if (stage && vendor && shared.checked) {
       const top = Math.max(native.top, vendor.top);
@@ -935,7 +918,7 @@ export async function createFlow(replay, catalogs, asset) {
         " ns · " +
         (found.local
           ? p.model.registeredProducts?.has(a) && pair[0] === "CLK"
-            ? "PREG launch · MREG feeds PREG across a clock edge"
+            ? "PREG launch"
             : "primitive arc"
           : found.dash
             ? b === "openxc7" && !routed
