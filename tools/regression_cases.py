@@ -183,8 +183,9 @@ def helpers(c: Case) -> None:
     for top in ("factored", "inline"):
         c.convert(top, top, "helpers.x"); c.codegen(top, module=top)
     c.simulate("helpers", "helpers_tb", [c.path("helpers_tb.sv"), c.path("factored.v"), c.path("inline.v")])
+    # Let prep lower procedural selectors before it flattens the comparison.
     c.yosys("equivalence", f'read_verilog "{c.path("factored.v")}" "{c.path("inline.v")}"; '
-        'miter -equiv -flatten factored inline helper_equivalence; prep -top helper_equivalence; '
+        'miter -equiv factored inline helper_equivalence; prep -top helper_equivalence -flatten; '
         'sat -verify -prove trigger 0 -show-inputs -show-outputs', environment="YOSYS")
     for name in ("wrong_argument", "wrong_result", "wrong_join"):
         c.convert(name, "root", rejection=r"[Tt]ype[Mm]ismatch|[Tt]ype mismatch|[Ss]ize mismatch")
@@ -463,7 +464,7 @@ def selection_equivalence(c: Case) -> None:
             left, right = f"indexed{width}", f"{form}{width}"
             c.yosys(f"equivalence-{right}",
                 f'read_verilog {json.dumps(str(c.path(left + ".v")))} {json.dumps(str(c.path(right + ".v")))}; '
-                f'miter -equiv -flatten {left} {right} miter; prep -top miter; '
+                f'miter -equiv {left} {right} miter; prep -top miter -flatten; '
                 'sat -verify -prove trigger 0 -show-inputs -show-outputs')
 
 
