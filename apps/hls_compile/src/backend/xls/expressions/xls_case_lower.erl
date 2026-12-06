@@ -1,9 +1,7 @@
 %%%% xls_case_lower
 %%%%
-%%%% Lowers expression-level Erlang case clauses.  The exact two-arm Boolean
-%%%% form keeps its compact renderer; other supported cases become a
-%%%% source-ordered chain whose selected arm carries both its value and any
-%%%% selected failure, plus the bindings needed after the join.
+%%%% Lowers expression-level Erlang case clauses while preserving the selected
+%%%% value, failure and any bindings needed after the join.
 
 -module(xls_case_lower).
 -moduledoc "Lowers case and if expressions reached by xls_clause_lower into ordered selections. Each selected branch carries its value, bindings and first failure; xls_var_scope annotations determine which bindings must survive the join. This is source-semantic lowering, not DSLX algebraic optimization.".
@@ -66,9 +64,52 @@ lower_ordered_case(Line, Condition, Clauses0, State0, FailureKind) ->
     BranchBase = branch_base(ConditionState),
     Branches = [lower_branch(Clause, Argument, Subject, BranchBase) || Clause <- Clauses],
     Failure = xls_failure_sites:at(FailureKind, Line),
+    Patterns = match_patterns(Clauses),
     join(Line, ConditionState, Branches, fun(Exports) ->
-        selection_chain(Branches, Exports, Failure)
+        case Patterns of
+            ordered -> selection_chain(Branches, Exports, Failure);
+            _ -> xls_dslx:match(Subject, literal_arms(Patterns, Branches, Exports, Failure))
+        end
     end).
+
+%% Finite atom domains already carry their field-specific integer encodings here.
+%% Keep overlapping patterns and guards on the ordered clause path.
+-spec match_patterns([tuple()]) -> ordered | [xls_dslx:value()].
+match_patterns(Clauses) ->
+    Patterns = [Pair || {_, P, [], _} <- Clauses, Pair = {_, _} <- [literal_pattern(P)]],
+    Keys = [Key || {Key, _} <- Patterns, Key =/= wildcard],
+    case
+        length(Clauses) =:= length(Patterns) andalso
+            length(Keys) >= 2 andalso length(lists:usort(Keys)) =:= length(Keys)
+    of
+        true -> [Label || {_, Label} <- Patterns];
+        false -> ordered
+    end.
+
+%% Only numeric patterns are safe bare match labels. An unresolved DSLX identifier
+%% in pattern position can bind the subject. A wildcard was checked to be final above.
+-spec literal_pattern(term()) -> {integer() | wildcard, xls_dslx:value()} | ordered.
+literal_pattern({xls_typed_integer, _, Type, N}) ->
+    {N, xls_dslx:literal(iolist_to_binary(Type), N)};
+literal_pattern({integer, _, N}) ->
+    {N, integer_to_list(N)};
+literal_pattern({op, _, '+', P = {integer, _, _}}) ->
+    literal_pattern(P);
+literal_pattern({op, _, '-', {integer, _, N}}) ->
+    {-N, integer_to_list(-N)};
+literal_pattern({var, _, '_'}) ->
+    {wildcard, "_"};
+literal_pattern(_) ->
+    ordered.
+
+%% The final source body supplies the result and export types on an unmatched input.
+%% Reuse the existing final-clause failure check so the body appears only once.
+-spec literal_arms([xls_dslx:value()], [branch()], [atom()], xls_clause_lower:printable()) ->
+    [{xls_dslx:value(), xls_dslx:value()}].
+literal_arms([_], [Last], Exports, Failure) ->
+    [{"_", final_arm(Last, Exports, Failure)}];
+literal_arms([Label | Labels], [#{state := State} | Rest], Exports, Failure) ->
+    [{Label, selected(State, Exports)} | literal_arms(Labels, Rest, Exports, Failure)].
 
 normalize_clause({clause, Line, [Pattern], Guards, Body}) when
     Body =/= []
@@ -189,11 +230,8 @@ lower_branch({Line, Pattern, Guards, Body}, Argument, Subject, BranchBase) ->
 %% precedence over any body failure and consumers discard the whole outcome.
 -spec selection_chain([branch(), ...], [atom()], xls_clause_lower:printable()) ->
     xls_dslx:expr().
-selection_chain([#{head := Head, guard := "bool:true", state := State}], Exports, _Kind) ->
-    xls_dslx:block(Head, selected(State, Exports));
-selection_chain([#{head := Head, guard := Guard, state := State}], Exports, Code) ->
-    Failure = xls_dslx:choose(Guard, xls_clause_lower:failure_code(State), Code),
-    xls_dslx:block(Head, selected(State, Exports, Failure));
+selection_chain([Last = #{head := Head}], Exports, Code) ->
+    xls_dslx:block(Head, final_arm(Last, Exports, Code));
 selection_chain([#{head := Head, guard := Guard, state := State} | Rest], Exports, Kind) ->
     xls_dslx:block(
         Head,
@@ -203,6 +241,15 @@ selection_chain([#{head := Head, guard := Guard, state := State} | Rest], Export
             selection_chain(Rest, Exports, Kind)
         )
     ).
+
+%% A catch-all selects its body unconditionally. A conditional last arm
+%% reports the source failure even when the unselected body would itself fail.
+-spec final_arm(branch(), [atom()], xls_clause_lower:printable()) -> xls_clause_lower:printable().
+final_arm(#{guard := "bool:true", state := State}, Exports, _Code) ->
+    selected(State, Exports);
+final_arm(#{guard := Guard, state := State}, Exports, Code) ->
+    Failure = xls_dslx:choose(Guard, xls_clause_lower:failure_code(State), Code),
+    selected(State, Exports, Failure).
 
 %% Guard-only clauses share case's ordering, branch joins, and failure carrier.
 -doc "Lowers guard-only selection with Erlang clause order and if_clause failure on no match.".

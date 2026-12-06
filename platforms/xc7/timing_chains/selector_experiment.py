@@ -116,8 +116,8 @@ def prepare(args: argparse.Namespace) -> None:
         (root / 'proof.ys').write_text(
             'read_verilog flat/arithmetic.v\nrename arithmetic reference\n'
             'read_verilog tree/arithmetic.v\nrename arithmetic candidate\n'
-            'miter -equiv -flatten reference candidate miter\n'
-            'prep -top miter\nsat -verify -prove trigger 0 -set-def-inputs\n')
+            'miter -equiv reference candidate miter\n'
+            'prep -top miter -flatten\nsat -verify -prove trigger 0 -set-def-inputs\n')
         run([args.yosys, '-Q', '-T', '-s', 'proof.ys'], root, 'proof')
         pair = {'count': count, 'width': args.width, 'index_bits': args.index_bits,
                 'proof': {'verdict': 'equivalent', 'log_sha256': sha(root / 'proof.log')}, 'variants': {}}

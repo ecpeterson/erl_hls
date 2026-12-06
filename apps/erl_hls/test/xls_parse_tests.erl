@@ -388,12 +388,23 @@ ordered_integer_case_uses_guards_then_falls_through_test() ->
     ?assert(Literal < Guard),
     ?assertNotEqual(nomatch, binary:match(XLS, <<"else {">>)).
 
-%% A case subject is evaluated once before pattern selection.
+%% Multiway literal dispatch evaluates its subject once and retains the explicit default.
 -spec general_case_evaluates_its_scrutinee_once_test() -> ok.
 general_case_evaluates_its_scrutinee_once_test() ->
-    Clause = parse_clause("probe(Value) -> case Value + 1 of 0 -> 10; _ -> 20 end."),
+    Clause = parse_clause("probe(Value) -> case Value + 1 of 0 -> 10; 1 -> 20; _ -> 30 end."),
     #{body := Body} = xls_clause_lower:clause_outcome(Clause, ["value"], state, #{}),
-    ?assertEqual(1, length([Node || Node = {xls_dslx, binary, '+', _, _} <- expression_nodes(Body)])).
+    Nodes = expression_nodes(Body),
+    ?assertEqual(1, length([Op || Op = {xls_dslx, binary, '+', _, _} <- Nodes])),
+    [Arms] = [Cases || {xls_dslx, match, _, Cases} <- Nodes],
+    ?assertEqual([<<"0">>, <<"1">>, <<"_">>],
+        [iolist_to_binary(xls_clause_lower:print(Pattern)) || {Pattern, _} <- Arms]).
+
+%% Repeated literal heads have ordered Erlang semantics and cannot be separate DSLX match arms.
+-spec repeated_literal_case_keeps_clause_order_test() -> ok.
+repeated_literal_case_keeps_clause_order_test() ->
+    XLS = lower_expression_clause("probe(Value) -> case Value of 0 -> 1; +0 -> 2; _ -> 3 end.", ["value"]),
+    ?assertEqual(nomatch, binary:match(XLS, <<"match ">>)),
+    ?assertNotEqual(nomatch, binary:match(XLS, <<"else {">>)).
 
 %% Tuple patterns compare repeated bindings rather than replacing them.
 -spec tuple_case_projects_and_compares_repeated_variables_test() -> ok.
