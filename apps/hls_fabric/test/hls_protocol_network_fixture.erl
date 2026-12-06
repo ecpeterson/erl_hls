@@ -2,7 +2,7 @@
 -moduledoc "Finite feedback producer: three source-ordered batches, triggered by the sink's ordinary result messages.".
 -behaviour(hls_statem).
 -compile({parse_transform,hls_pack}).
--export([init/1, sending/3, topology/0, unsupported/1, isolated/0, partitioned/0, framed/0]).
+-export([init/1, sending/3, topology/0, contention/0, unsupported/1, isolated/0, partitioned/0, framed/0]).
 -hls_data(cell).
 -hls_phases([sending]).
 -hls_outputs([early,open,later]).
@@ -39,6 +39,11 @@ topology() ->
       routes=>[{{I,P},buffered,[{actor,sink},{external,monitor}]}||I<-[left,right],P<-[early,open,later]]++
         [case P of result->{{sink,P},buffered,[{actor,left},{actor,right},{external,monitor}]};
             _->{{sink,P},[{external,monitor}]} end||P<-[early,open,later,result]]}.
+
+-doc "Adds a point host input at the same sink as the two independent feedback producers.".
+-spec contention() -> map().
+contention() -> (topology())#{ingresses := [
+    {host, {rectangle, [1, 1]}, [{sink, [value], [{actor, sink, {at, [0, 0]}}]}]}]}.
 
 -doc "Marks unsupported boundary requirements so the complete-network command must reject them.".
 -spec unsupported(startup | ingresses) -> map().

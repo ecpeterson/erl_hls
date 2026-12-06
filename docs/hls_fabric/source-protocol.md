@@ -388,6 +388,30 @@ The ingress adds `F + A + 1` logical state bits for A elaborated actors; unaddre
 
 `python3 tools/hls_fabric/test_protocol_ingress.py XLS_ROOT FRESH_OUTPUT` builds two actual source recipients plus a feedback relay. Its finite public-pin scoreboards exercise point/broadcast/empty selections, two targets, source postponement and real feedback, per-recipient ordering, independent output stalls, three reset interruptions, two complete incarnations, eight malformed commands and canonical source failure. Early-retirement and live-frame-bypass controls must fail. Combinational SAT quantifies all finite three-recipient state/input patterns for retirement, admission, reset and malformed behavior, and all finite generated fixture state/input patterns for the registered host-input cut, plus every 194-bit command for the fixture’s two-target geometry and ordinary ABI; a false retirement control yields a counterexample. These checks trust source extraction, XLS and Yosys/ABC/SAT. They are finite witnesses and specified combinational properties, not arbitrary-program refinement or application admission. The whole-fixture XC7 screen is local synthesis, not native implementation performance.
 
+#### Progress on a shared ingress
+
+Suppose a host broadcasts work to A and B. A consumes immediately. B postpones until it receives a release. A's pending bit clears and B retains ownership of the shared frame. An ERTS state machine can keep a postponed event while reading a later host message from its mailbox. On this port, that later message still needs a route into B's inbox.
+
+| Source of B's release | What can advance |
+| --- | --- |
+| Later command through the same host port | B waits for the release, and admission of the release waits for B. This also blocks a command targeting A alone. Draining outputs or increasing host priority cannot offer a command held upstream of the inbox. |
+| A separate actor link into B | After B postpones and releases its selection, its inbox can accept the actor message. If that message changes phase and B then consumes the work, the port can admit the next command. The actor issuing the release must itself be able to run and publish. |
+
+The inbox orders *eligible* messages from each actor sender, then rotates among the exposed slots, including the host slot. Accepting a reservation advances the cursor. The selected dispatch keeps its reservation through stalls. While a particular slot remains eligible at every fresh arbitration, the cursor must reach it within one rotation of accepted reservations. Clock latency also depends on readiness, source behavior and output service.
+
+If B can accept responsibility for the work before the release, it can consume the command into bounded private state and report completion later. A `consumed` receipt then certifies that acceptance. Callers needing the result must wait for the separate completion. If B must postpone, the release needs an enabled path to B.
+
+A second FIFO entry would buffer the release, but a FIFO that serves only its head still cannot present it to B. Allowing commands with disjoint pending recipients to overlap could reach A; B still owns its older work. To reach B, a window of K independently serviceable broadcasts would need up to K held frames and K recipient masks. Each command would retain its own postponement, ordering and receipt identity, with each take clearing only its own recipient bit. Even that window can fill before the release arrives. A workload requiring a late host release needs either a bound that places it within the selectable window or an independently credited route to its recipient.
+
+Run the focused witnesses from a test-profile build:
+
+```sh
+rebar3 as test compile
+python3 tools/hls_fabric/test_rectangle_ingress_progress.py /path/to/xls /absolute/fresh/output
+```
+
+The release witness records the edge that captures each input frame, each recipient's committed take, and the final word of each successful reply. Compare the work request across the two release paths. With a peer release, a recipient can finish before even an `admitted` reply reaches the host: the reply travels through output arbitration and serialization. With a same-port release, the bridge can receive the later packet in `admitted` mode while the shared ingress still holds the work. Neither a successful input transfer at the bridge nor the time a reply arrives identifies when a particular recipient took the work.
+
 ### Explicit activation after setup
 
 Set `activation => explicit_start` in the same network build config to expose `start_valid`, `start_ready` and `running`. `hls_protocol_network:write/2` validates this option before building sources; `xls_protocol_network:emit/3` calls the static DSLX `protocol_activation` functions in the generated clock. Unknown modes reject. Omission or `automatic` keeps the existing automatic behavior and adds no activation state or pins.
