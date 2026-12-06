@@ -147,18 +147,7 @@ compile_artifact(Filename, Source, PhaseNames, Mode, Layout) ->
         [N || {attribute, _, record, {N, _}} <- Records]
     ),
     ok = lists:foreach(fun hls_records:validate_defaults/1, EmittedRecords),
-    RecordDeclarations = [
-        [
-            xls_record_codegen:declaration(Record),
-            "\n",
-            xls_record_codegen:decoder(Record),
-            "\n",
-            xls_record_codegen:encoder(Record),
-            "\n"
-        ]
-     || Record <- EmittedRecords
-    ],
-    Spec = #{
+    BaseSpec = #{
         source => Filename,
         source_kind =>
             case hls_source:find_optional_attribute(Source, hls_server_contract) of
@@ -176,9 +165,7 @@ compile_artifact(Filename, Source, PhaseNames, Mode, Layout) ->
         max_entry_effects => max_entry_effects(maps:get(entries, Prepared)),
         data_name => DataName,
         data_width => DataWidth,
-        record_declarations => RecordDeclarations,
         helper_functions => xls_helpers:emit(Helpers, DataName, EnumAtoms),
-        helper_modules => xls_helpers:modules(Helpers, DataName, EnumAtoms),
         init => Init,
         entries => Entries,
         casts => Casts,
@@ -195,6 +182,7 @@ compile_artifact(Filename, Source, PhaseNames, Mode, Layout) ->
         reductions => Reductions,
         gathers => maps:get(gathers, Prepared, none)
     },
+    Spec = xls_helper_modules:records(BaseSpec, Forms, EmittedRecords, Helpers, EnumAtoms),
     Plan =
         case Mode of
             render -> none;

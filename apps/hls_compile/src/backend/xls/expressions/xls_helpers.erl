@@ -21,6 +21,7 @@
     clauses := [erl_parse:abstract_clause(), ...],
     arguments := [xls_literal_types:type()],
     argument_records := [none | {record | value, atom()}],
+    record_names := [atom()],
     result := xls_literal_types:type(),
     imports := [atom()],
     owner => xls_helper_modules:owner()
@@ -218,6 +219,7 @@ prepare_helper(
         clauses => Clauses,
         arguments => [type(T, Context, Origin) || T <- Args],
         argument_records => [argument_record(T, Context) || T <- Args],
+        record_names => hls_records:references([Args, Result, Clauses]),
         result => type(Result, Context, Origin),
         imports => xls_dslx_imports:from_forms([
             F
@@ -235,6 +237,8 @@ type({type, _, boolean, []}, _Context, _Origin) ->
     {provider, hls_bool:bool()};
 type({type, _, tuple, Fields}, Context, Origin) when is_list(Fields) ->
     {tuple, [type(T, Context, Origin) || T <- Fields]};
+type({hls_record_type, L, {hls_type, hls_record, Name, _}}, Context, Origin) ->
+    type({type, L, record, [{atom, L, Name}]}, Context, Origin);
 type(
     {type, _, record, [{atom, _, Name}]},
     #{data := Data, tags := Tags, forms := Forms},
@@ -387,6 +391,8 @@ plain_head(_) ->
 -spec argument_record(erl_parse:abstract_type(), map()) -> none | {record | value, atom()}.
 argument_record({ann_type, _, [_Name, Type]}, Context) ->
     argument_record(Type, Context);
+argument_record({hls_record_type, L, {hls_type, hls_record, Name, _}}, Context) ->
+    argument_record({type, L, record, [{atom, L, Name}]}, Context);
 argument_record({type, _, record, [{atom, _, Name}]}, #{data := Data, tags := Tags}) ->
     case Name =:= Data orelse lists:member(Name, Tags) of
         true -> {record, Name};

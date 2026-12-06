@@ -210,6 +210,9 @@
       "group": "test",
       "default_stage": "_build/source-helpers",
       "dependencies": [
+        "apps/erl_hls/test/xls_cross_actor_tags_dslx.erl",
+        "apps/erl_hls/test/xls_remote_reversed_fixture.erl",
+        "apps/erl_hls/test/xls_remote_selection.hrl",
         "apps/erl_hls/test/xls_remote_selection_fixture.erl",
         "apps/erl_hls/test/xls_remote_selector.erl",
         "apps/erl_hls/test/xls_remote_value_bias.erl",
