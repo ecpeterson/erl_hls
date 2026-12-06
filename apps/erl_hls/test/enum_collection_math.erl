@@ -7,5 +7,9 @@
 -type fault() :: none | actor | busy.
 -doc "Maps a mode to an independently encoded fault domain; busy has a different code in each.".
 -spec fault(mode()) -> fault().
-fault(busy) -> busy;
-fault(_) -> none.
+fault(Mode) ->
+    case Mode of
+        busy -> busy;
+        done -> actor;
+        idle -> none
+    end.
