@@ -13,6 +13,7 @@ type. Fixed-point products retain their combined scale; no rescaling is implicit
 hls_type composes host element codecs; xls_type selects the compiler companion for array types and operations. Custom providers can build compound representations on these vectors.
 """.
 -behavior(hls_type).
+-hls_type_arguments({vector, [type, literal]}).
 %% Application constructor and vector operations.
 -export([vector/2, nth/2, set/3, dot/3]).
 

@@ -12,6 +12,7 @@ boundaries. No predicate or callback is stored in the ring. Elements retain
 their hls_type representation; the four cursor words add 128 state bits.
 """.
 -behaviour(hls_type).
+-hls_type_arguments({ring, [type, literal]}).
 %% Cursor traversal and element access.
 -export([rewind/1, at_end/1, next/1, current/1, replace/2]).
 %% Incremental insertion and head retirement.

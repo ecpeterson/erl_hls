@@ -32,5 +32,9 @@ active(cast, #request{a=A, b=B}, _Cell) ->
     ReadOnly = case Diff of [read] -> true; _ -> false end,
     Result = #cell{both=hls_set:union(A, B), left_only=Diff,
                    empty=hls_set:is_empty(Diff), single=hls_set:is_singleton(A),
-                   shared=hls_set:intersects(A, B), audited=hls_set:intersects(A, [audit]), read_only=ReadOnly},
+                   shared=hls_set:intersects(A, B), audited=audited(A), read_only=ReadOnly},
     {active, Result, consume}.
+
+%% A helper signature carries the same locally declared set as the record field.
+-spec audited(flags()) -> boolean().
+audited(Permissions) -> hls_set:intersects(Permissions, [audit]).

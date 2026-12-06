@@ -6,6 +6,7 @@ bit per atom in the member type's declaration order, first member at bit zero.
 Reordering the declaration changes the encoding. The empty set packs to zero.
 """.
 -behaviour(hls_type).
+-hls_type_arguments({set, [atom_domain]}).
 
 %% Host descriptor and source-level set operations.
 -export([set/1, union/2, difference/2, intersects/2, is_empty/1, is_singleton/1]).
