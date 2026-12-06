@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 from backend_commands import digest, run
 from backend_paths import ROOT, erlang_environment
-from protocol_ingress_contention import run_contention, trace_rows
+from test_protocol_ingress_contention import run_contention, trace_rows
 
 
 FIXTURES = ROOT / 'apps/hls_fabric/test'
