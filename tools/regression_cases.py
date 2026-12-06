@@ -200,6 +200,13 @@ def helpers(c: Case) -> None:
 
 
 
+def atom_sets(c: Case) -> None:
+    """Check every three-member set pair through the emitted actor in DSLX and JIT."""
+    c.stage_import = True
+    c.generate("hls_set_dslx")
+    c.interpret("atom_sets.x")
+
+
 def source_helpers(c: Case) -> None:
     """Check BEAM-selected values and XLS folding through compiler-emitted helper modules."""
     c.stage_import = True

@@ -43,6 +43,7 @@ provider(hls_prng) -> xls_provider_prng;
 provider(hls_ring) -> xls_provider_ring;
 provider(hls_record) -> xls_provider_record;
 provider(hls_serial) -> xls_provider_serial;
+provider(hls_set) -> xls_provider_set;
 provider(hls_type) -> xls_provider_type;
 provider(hls_vec) -> xls_provider_vec;
 provider(Module) -> Module.

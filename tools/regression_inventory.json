@@ -14,6 +14,14 @@
         "apps/erl_hls/test_data/application_frames_rtl.x"
       ]
     },
+    "atom_sets": {
+      "group": "test",
+      "default_stage": "_build/atom_sets",
+      "dependencies": [
+        "apps/erl_hls/test/hls_set_dslx.erl",
+        "apps/erl_hls/test/hls_set_fixture.erl"
+      ]
+    },
     "binary": {
       "group": "test",
       "default_stage": "_build/binary",

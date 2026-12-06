@@ -37,6 +37,22 @@ Import discovery visits only the selected hardware source and nested type argume
 
 Compiler provider dispatch, built-in companions and typed codec renderers live together in [backend/xls/types](../apps/hls_compile/src/backend/xls/types/README.md); see the [backend directory map](../apps/hls_compile/src/backend/xls/README.md) for their expression, actor and emission collaborators.
 
+## Source constructor arguments
+
+A provider can declare how the compiler reads each argument of a source type.
+For example, `hls_vec` declares `-hls_type_arguments({vector, [type, literal]}).`
+and `hls_set` declares `-hls_type_arguments({set, [atom_domain]}).`
+A `type` argument carries a concrete type descriptor, including a nested
+collection, value record or enum. A `literal` argument carries an integer or
+atom. An `atom_domain` requires a finite source atom type and carries its enum
+descriptor, even for a singleton. Thus the same source atom can name a member
+domain in one position and remain an ordinary atom in another.
+
+Declarations apply per constructor and arity. Undeclared constructors retain
+their literal and nested non-enum arguments and reject nested enum descriptors.
+The compiler reads these attributes from the provider's compiled module. Its
+XLS companion still defines which operations preserve element types.
+
 ## Finite atom unions
 
 Typed actor fields and concrete local helper signatures can use ordinary Erlang
@@ -66,3 +82,9 @@ members overlap. This slice diagnoses such uses, including a variable consumed b
 two codebooks; it does not insert implicit enum conversions. Boolean atoms retain their separate canonical `boolean()` / `hls_bool:bool()`
 type; explicit finite unions containing `true` or `false` are rejected rather than
 interpreting declaration order as truth. Fixed `hls_vec:vector/2` and `hls_lists:list/2` collections preserve enum domains through `nth/2` and `set/3`, including nested records. Other provider operations still need explicit atom-domain contracts. Concrete zero-argument aliases also resolve in imported helpers; parameterized aliases remain unsupported.
+
+## Sets of finite atoms
+
+Declare the members once, for example `-type permit() :: write | audit | read.`, and use `hls_set:set(permit())` for a record field or helper argument. On BEAM the value is an ordinary `ordsets` list. Use `ordsets:from_list/1` to construct one from unordered input. The wire uses one bit per member in declaration order, starting at bit zero, with the same packing as `hls_nums:uN(N)`. For this declaration `[read, write]` has mask 5. Reordering the type changes its wire contract.
+
+The host codec rejects unknown members, duplicates and unsorted lists. Every mask of the declared width names a valid set. The typed record default `hls_type:zero()` gives `[]`. Hardware code can use `hls_set:union/2`, `difference/2`, `intersects/2`, `is_empty/1` and `is_singleton/1` in expression bodies. Set operations require the same member declaration on both operands. A compile-time list literal is accepted where the field, helper signature or other operand supplies its type.

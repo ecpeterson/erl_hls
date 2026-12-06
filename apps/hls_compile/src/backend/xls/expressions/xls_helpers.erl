@@ -268,18 +268,22 @@ type(
     {dslx, [
         xls_literal_types:format(type(Element, Context, Origin)), "[", integer_to_list(Count), "]"
     ]};
-type({remote_type, _, _} = Type, _Context, Origin) ->
-    try
-        Descriptor = hls_type:descriptor(Type),
-        _ = xls_type:print_type(Descriptor),
-        {provider, Descriptor}
-    catch
-        error:Reason -> error({unsupported_xls_helper_type, Origin, Type, Reason})
-    end;
 type(Type, #{forms := Forms}, Origin) ->
-    case hls_atom_types:descriptor(Type, Forms) of
-        {ok, Descriptor} -> {provider, Descriptor};
-        none -> error({unsupported_xls_helper_type, Origin, Type})
+    case hls_source:expand_type_alias(Type, Forms) of
+        Remote = {remote_type, _, _} ->
+            Resolved = hls_records:resolve_type(Remote, Forms),
+            try
+                Descriptor = hls_type:descriptor(Resolved),
+                _ = xls_type:print_type(Descriptor),
+                {provider, Descriptor}
+            catch
+                error:Reason -> error({unsupported_xls_helper_type, Origin, Type, Reason})
+            end;
+        Scalar ->
+            case hls_atom_types:descriptor(Scalar, Forms) of
+                {ok, Descriptor} -> {provider, Descriptor};
+                none -> error({unsupported_xls_helper_type, Origin, Type})
+            end
     end.
 
 %% Attach argument contracts before flattening can separate literals from uses.

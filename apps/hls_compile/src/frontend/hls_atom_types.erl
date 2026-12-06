@@ -60,14 +60,14 @@ members({type, _, union, Types}, Forms, Stack) ->
         true -> none;
         false -> {ok, lists:append([Atoms || {ok, Atoms} <- Parts])}
     end;
-members({user_type, _, Name, []}, Forms, Stack) ->
+members(Type = {user_type, _, Name, []}, Forms, Stack) ->
     case lists:member(Name, Stack) of
         true ->
             error({recursive_hls_atom_type, lists:reverse([Name | Stack])});
         false ->
-            case [Body || {attribute, _, type, {N, Body, []}} <- Forms, N =:= Name] of
-                [Body] -> members(Body, Forms, [Name | Stack]);
-                _ -> none
+            case hls_source:expand_type_alias(Type, Forms) of
+                Type -> none;
+                Body -> members(Body, Forms, [Name | Stack])
             end
     end;
 members(_, _Forms, _Stack) ->

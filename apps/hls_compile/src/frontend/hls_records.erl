@@ -190,9 +190,9 @@ resolve_type(Type = {user_type, _, Name, []}, Forms, Stack) ->
         true ->
             error({recursive_hls_type, Name});
         false ->
-            case [Body || {attribute, _, type, {N, Body, []}} <- Forms, N =:= Name] of
-                [Body] -> resolve_type(Body, Forms, [Key | Stack]);
-                _ -> hls_atom_types:resolve(Type, Forms)
+            case hls_source:expand_type_alias(Type, Forms) of
+                Type -> Type;
+                Body -> resolve_type(Body, Forms, [Key | Stack])
             end
     end;
 resolve_type({hls_enum_type, _, _} = Type, _Forms, _Stack) ->
@@ -228,13 +228,8 @@ resolve_type({hls_record_type, _, _} = Type, _Forms, _Stack) ->
     Type;
 resolve_type({type, L, boolean, []}, _Forms, _Stack) ->
     {remote_type, L, [{atom, L, hls_bool}, {atom, L, bool}, []]};
-resolve_type({remote_type, Line, [Module, Name, Args]}, Forms, Stack) ->
-    Resolved = [resolve_type(A, Forms, Stack) || A <- Args],
-    Collection = enum_collection(Module, Name),
-    case contains_enum(Resolved) andalso not Collection of
-        true -> error({unsupported_hls_enum_container, Line, Module, Name});
-        false -> {remote_type, Line, [Module, Name, Resolved]}
-    end;
+resolve_type(Type = {remote_type, _, _}, Forms, Stack) ->
+    hls_type_arguments:resolve(Type, Forms, fun(A) -> resolve_type(A, Forms, Stack) end);
 resolve_type(Tuple, Forms, Stack) when is_tuple(Tuple) ->
     list_to_tuple([resolve_type(X, Forms, Stack) || X <- tuple_to_list(Tuple)]);
 resolve_type(List, Forms, Stack) when is_list(List) ->
@@ -250,22 +245,6 @@ tagged_record(Name, Forms) ->
         none -> false;
         {ok, _} -> lists:member(Name, wire_names(Forms))
     end.
-
-%% These providers preserve element identities through checked access and update.
--spec enum_collection(term(), term()) -> boolean().
-enum_collection({atom, _, hls_ring}, {atom, _, ring}) -> true;
-enum_collection({atom, _, hls_vec}, {atom, _, vector}) -> true;
-enum_collection({atom, _, hls_lists}, {atom, _, list}) -> true;
-enum_collection(_, _) -> false.
-
-%% Only fixed collections have checked element-domain propagation in XLS.
-%% Other providers must not silently consume an enum's numerical encoding.
--spec contains_enum(term()) -> boolean().
-contains_enum({hls_enum_type, _, _}) -> true;
-contains_enum({hls_type, hls_enum, enum, _}) -> true;
-contains_enum(Tuple) when is_tuple(Tuple) -> contains_enum(tuple_to_list(Tuple));
-contains_enum(List) when is_list(List) -> lists:any(fun contains_enum/1, List);
-contains_enum(_) -> false.
 
 -doc "Returns dependency-ordered declarations for wire records and reachable internal values.".
 -spec declarations([hls_source:form()], [atom()]) -> [hls_source:record_declaration()].

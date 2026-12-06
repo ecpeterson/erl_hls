@@ -20,6 +20,7 @@ Used as both an application operation library and an hls_type provider. Host cod
 -export_type([list/2]).
 
 -behavior(hls_type).
+-hls_type_arguments({list, [type, literal]}).
 
 -type list(ElementType, Count) :: list(ElementType) | {no_return(), Count}.
 

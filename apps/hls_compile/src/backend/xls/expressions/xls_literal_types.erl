@@ -3,7 +3,7 @@
 -moduledoc "Propagates expected helper and record types into source literals during xls_helpers preparation. It retains type-directed source annotations consumed by expression lowering; format/1 prints the resolved value type for generated helper signatures rather than inferring a type from emitted DSLX.".
 
 %% Annotate literals in prepared source clauses.
--export([clauses/3, encode_atom/3]).
+-export([clauses/3, encode_atom/3, encode_set/2]).
 %% Render a resolved helper signature type.
 -export([format/1]).
 -export_type([type/0]).
@@ -77,6 +77,10 @@ expression({var, _, Name} = Variable, Type, Needs, _Records) when Name =/= '_', 
     {Variable, Needs#{Name => merge_type(Type, maps:get(Name, Needs, unknown))}};
 expression({atom, Line, Atom}, {provider, {hls_type, hls_enum, enum, _} = Type}, Needs, _Records) ->
     {encode_atom(Line, Atom, Type), Needs};
+expression(List, {provider, {hls_type, hls_set, set, _} = Type}, Needs, _Records) when
+    element(1, List) =:= nil; element(1, List) =:= cons
+->
+    {encode_set(List, Type), Needs};
 expression({integer, Line, Value}, Type, Needs, _Records) when Type =/= unknown ->
     {literal(Line, Value, Type), Needs};
 expression({char, Line, Value}, Type, Needs, _Records) when Type =/= unknown ->
@@ -171,6 +175,19 @@ encode_atom(Line, Atom, Type) ->
         error:Reason -> error({xls_literal_type, Line, Atom, Type, Reason})
     end.
 
+-doc "Encodes a literal ordset in its declared domain for both expressions and patterns. Rejects dynamic list construction or destructuring.".
+-spec encode_set(tuple(), hls_type:descriptor()) -> tuple().
+encode_set(List, Type) ->
+    Line = element(2, List),
+    try
+        Bits = hls_type:pack_exact(erl_parse:normalise(List), Type),
+        Width = bit_size(Bits),
+        <<Mask:Width/little-integer>> = Bits,
+        {xls_typed_integer, Line, xls_type:print_type(Type), Mask}
+    catch
+        error:Reason -> error({xls_literal_type, Line, List, Type, Reason})
+    end.
+
 %% A later use constrains an initializer, including selected tuple fields;
 %% unconstrained siblings keep their own inference rules.
 -spec pattern_type(erl_parse:abstract_expr(), expected(), requirements()) -> expected().
@@ -249,6 +266,10 @@ merge_type(unknown, Type) ->
     Type;
 merge_type(Type, unknown) ->
     Type;
+merge_type(
+    {provider, {hls_type, hls_set, set, _} = A}, {provider, {hls_type, hls_set, set, _} = B}
+) when A =/= B ->
+    error({incompatible_xls_set, 0, A, B});
 merge_type(
     {provider, {hls_type, hls_enum, enum, _} = A}, {provider, {hls_type, hls_enum, enum, _} = B}
 ) when

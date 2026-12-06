@@ -1,0 +1,74 @@
+-module(hls_set_tests).
+-moduledoc false.
+-include_lib("eunit/include/eunit.hrl").
+%% A third-party constructor can give the same atom different meanings by position.
+-hls_type_arguments({example, [atom_domain, literal]}).
+
+%% A ninth member crosses the byte boundary in the Erlang little-endian codec.
+-spec codec_test() -> ok.
+codec_test() ->
+    Names = [i,h,g,f,e,d,c,b,a],
+    T = hls_set:set(hls_enum:enum(Names)),
+    ?assertEqual(9, hls_type:value_width(T)),
+    ?assertEqual([], hls_type:zero(T)),
+    lists:foreach(fun(Mask) ->
+        Value = lists:sort([Name || {Bit, Name} <- lists:enumerate(0, Names),
+                                    Mask band (1 bsl Bit) =/= 0]),
+        ?assertEqual(<<Mask:9/little>>, hls_type:pack_exact(Value, T)),
+        ?assertEqual({Value, <<5:3>>}, hls_type:unpack(<<Mask:9/little, 5:3>>, T))
+    end, lists:seq(0,511)).
+
+%% Unknown members, repeated members and noncanonical lists cannot round-trip exactly.
+-spec malformed_set_test_() -> [term()].
+malformed_set_test_() ->
+    T = hls_set:set(hls_enum:enum([red, green])),
+    [?_assertError({invalid_hls_set_value, Value, [red, green]}, hls_type:pack(Value, T))
+        || Value <- [[unknown], [red, red], [red, green], 3]].
+
+%% Identical widths do not make differently ordered codebooks interchangeable.
+-spec incompatible_sets_test() -> ok.
+incompatible_sets_test() ->
+    Decls = ["-module(incompatible_sets).", "-hls_data(cell).", "-hls_tags([]).",
+        "-type first() :: a | b.", "-type second() :: b | a.",
+        "-record(cell, {x = hls_type:zero() :: hls_set:set(first()),"
+        " y = hls_type:zero() :: hls_set:set(second())}).",
+        "root(C) -> hls_set:union(C#cell.x, C#cell.y)."],
+    Forms = [parse(Decl) || Decl <- Decls],
+    ?assertException(error, {incompatible_xls_set, _, _, _}, xls_helpers:prepare(Forms, [{root,1}])).
+
+%% The consuming module supplies aliases. The provider supplies their interpretation.
+-spec provider_argument_roles_test() -> ok.
+provider_argument_roles_test() ->
+    Forms = [parse("-type primary() :: west."),
+             parse("-type direction() :: primary() | east | north.")],
+    ?assertEqual({hls_type, ?MODULE, example, [hls_enum:enum([west]), west]},
+                 resolved("hls_set_tests:example(primary(), west)", Forms)),
+    ?assertEqual({hls_type, ?MODULE, example, [hls_enum:enum([west, east, north]), west]},
+                 resolved("hls_set_tests:example(direction(), west)", Forms)),
+    ?assertException(error, {invalid_hls_type_argument, ?MODULE, example, literal, _},
+                     resolved("hls_set_tests:example(west, direction())", Forms)),
+    ?assertException(error, {invalid_hls_type_argument, ?MODULE, example, atom_domain, _},
+                     resolved("hls_set_tests:example(hls_nums:uN(4), west)", Forms)).
+
+%% A constructor without metadata still accepts literal parameters. An enum cannot silently
+%% become a number there, even when another arity of the same constructor declares a domain.
+-spec undeclared_constructor_test() -> ok.
+undeclared_constructor_test() ->
+    Forms = [parse("-type direction() :: west | north.")],
+    ?assertEqual({hls_type, ?MODULE, example, [west]},
+                 resolved("hls_set_tests:example(west)", Forms)),
+    ?assertException(error, {unsupported_hls_enum_container, _, _, _},
+                     resolved("hls_set_tests:example(direction())", Forms)).
+
+%% Resolve type syntax using the same source environment that supplies record-field aliases.
+-spec resolved(string(), [erl_parse:abstract_form()]) -> hls_type:arg().
+resolved(SourceType, Forms) ->
+    {attribute, _, type, {value, Ast, []}} = parse("-type value() :: " ++ SourceType ++ "."),
+    hls_type:descriptor(hls_records:resolve_type(Ast, Forms)).
+
+%% Read real source syntax so the distinction between aliases and literal atoms is exercised.
+-spec parse(string()) -> erl_parse:abstract_form().
+parse(Source) ->
+    {ok, Tokens, _} = erl_scan:string(Source),
+    {ok, Form} = erl_parse:parse_form(Tokens),
+    Form.
