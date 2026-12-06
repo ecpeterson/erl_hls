@@ -42,6 +42,27 @@ record_width_matches_host_codec_test() ->
     ?assertEqual(2, hls_actor_source:message_words([Record], message)),
     ?assertEqual(Record, hls_records:find([Record], message)).
 
+%% Fieldless state and message codecs compile cleanly and leave trailing frame bits intact.
+-spec fieldless_pack_transform_test() -> ok.
+fieldless_pack_transform_test() ->
+    Module = fieldless_pack_fixture,
+    Forms = [form(Source) || Source <- [
+        "-file(\"fieldless_pack_fixture.erl\", 1).", "-module(fieldless_pack_fixture).",
+        "-hls_data(state).", "-hls_tags([fence]).", "-record(state, {}).", "-record(fence, {})."
+    ]] ++ [{eof, 7}],
+    {ok, Module, Beam, []} = compile:forms(Forms,
+        [{parse_transform, hls_pack}, binary, return, warnings_as_errors]),
+    {module, Module} = code:load_binary(Module, "", Beam),
+    try
+        ?assertNotEqual(Module:pack_tag(state), Module:pack_tag(fence)),
+        ?assertEqual(0, Module:pack_width(fence)),
+        ?assertEqual(<<>>, Module:pack({fence})),
+        ?assertEqual({{fence}, <<5:3>>}, Module:unpack(fence, <<5:3>>))
+    after
+        code:delete(Module),
+        code:purge(Module)
+    end.
+
 %% The source-level transport limit remains independent of record rendering.
 -spec message_width_limit_test() -> ok.
 message_width_limit_test() ->
