@@ -57,7 +57,6 @@ server(Forms) ->
         {attribute, 0, hls_phases, [Phase]},
         {attribute, 0, hls_data, hls_actor_source:state(Forms)},
         {attribute, 0, hls_outputs, [reply]},
-        {attribute, 0, hls_reply_port, reply},
         {attribute, 0, hls_mailbox_capacity, Capacity},
         {attribute, 0, hls_server_contract, Contract}
     ],
@@ -71,7 +70,6 @@ keep({function, _, init, 1, _}) ->
 keep({attribute, _, Name, _}) when
     Name =:= hls_data;
     Name =:= hls_outputs;
-    Name =:= hls_reply_port;
     Name =:= hls_mailbox_capacity
 ->
     false;

@@ -100,6 +100,16 @@ encoding_boundaries_test() ->
     ?assertError({too_many_hls_tags, 254, 253},
         xls_names:actor(forms(numbered(message, 254)), hls_statem)).
 
+%% The implicit reply consumes an enum slot. Listing it explicitly preserves its ordinal.
+-spec implicit_reply_namespace_test() -> ok.
+implicit_reply_namespace_test() ->
+    Base = forms([value]) ++ [{attribute, 25, hls_pending_calls, 1}],
+    ?assertEqual([reply, out], xls_names:outputs(replace(Base, hls_outputs, [reply, out]))),
+    ?assertError({xls_name_collision, output, "REPLY", _, _},
+        xls_names:actor(replace(Base, hls_outputs, ['Reply']), hls_statem)),
+    ?assertError({xls_namespace_exhausted, output, 256, 255},
+        xls_names:actor(replace(Base, hls_outputs, numbered(port, 255)), hls_statem)).
+
 reduction_namespace_test() ->
     Base = forms([value]) ++ [record(fold)],
     Opens = [#{name => sum, line => 31}, #{name => 'SUM', line => 32}],

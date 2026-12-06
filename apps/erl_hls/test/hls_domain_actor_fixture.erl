@@ -6,8 +6,7 @@
 -hls_data(cell).
 -hls_phases([ready]).
 -hls_mailbox_capacity(4).
--hls_outputs([out, reply]).
--hls_reply_port(reply).
+-hls_outputs([out]).
 -hls_pending_calls(1).
 -hls_replies([{get, [readout]}, {hold, [readout]}]).
 -hls_tags([add, forward, explode, get, hold, release, readout]).

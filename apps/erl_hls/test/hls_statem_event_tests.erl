@@ -24,6 +24,14 @@ generated_event_storage_test() ->
     ?assertNotEqual(nomatch, binary:match(Generated, <<"next_event: u8">>)),
     ok.
 
+%% The packed interface exposes the reply route even for actors without ordinary outputs.
+-spec implicit_reply_interface_test() -> ok.
+implicit_reply_interface_test() ->
+    #{outputs := [reply]} = hls_actor_interface:from_module(hls_statem_reply_fixture),
+    #{outputs := [out, reply]} = hls_actor_interface:from_module(hls_domain_actor_fixture),
+    #{outputs := [out]} = hls_actor_interface:from_module(hls_statem_event_fixture),
+    ok.
+
 %% Unsupported actions must fail during translation, before any hardware is produced.
 -spec invalid_call_directive_test() -> ok.
 invalid_call_directive_test() ->
