@@ -416,26 +416,105 @@ recursive_imported_alias_test() ->
         ?assertException(error, {recursive_hls_type, _}, prepare(Directory, [])), ok
     end).
 
-%% Parameterized aliases and module-local records remain outside the imported subset.
--spec unsupported_imported_types_test_() -> [{string(), fun(() -> ok)}].
-unsupported_imported_types_test_() ->
-    [{atom_to_list(Reason), fun() ->
+%% Imported records follow ordinary hardware field/default validation.
+-spec missing_imported_record_default_test() -> ok.
+missing_imported_record_default_test() ->
+    with_sources([
+        {"root.erl", root("typed_math:value(Value)")},
+        {"typed_math.erl", module(typed_math, ["value/1"], [
+            "-record(number, {value :: hls_nums:u32()}).\n",
+            "-spec value(#number{}) -> hls_nums:u32().\n",
+            "value(#number{value = Value}) -> Value.\n"])}
+    ], fun(Directory) ->
+        ?assertException(error, {missing_hls_record_default,number,value,_}, prepare(Directory, [])),
+        ok
+    end).
+
+%% A helper may use the default spelling of the generated record module.
+%% Its private record is captured even when the actor never mentions that record.
+-spec helper_named_record_types_test() -> ok.
+helper_named_record_types_test() ->
+    with_sources([
+        {"root.erl", actor("record_types:value(Value)")},
+        {"record_types.erl", module(record_types, ["value/1"], [
+            "-record(box, {a = 0 :: hls_nums:u32()}).\n",
+            "-spec value(hls_nums:u32()) -> hls_nums:u32().\n",
+            "value(V) -> read(#box{a = V}).\n",
+            "-spec read(#box{}) -> hls_nums:u32().\n",
+            "read(#box{a = V}) -> V.\n"])}
+    ], fun(Directory) ->
+        Deps = xls_emitted:dependencies(xls_parse:to_artifact(filename:join(Directory, "root.erl"))),
+        Math = maps:get("source_helpers_actor_helpers/record_types.x", Deps),
+        ?assertNotEqual(nomatch, binary:match(Math, <<"pub fn value(">>)),
+        [Schema] = [Path || {Path, Bytes} <- maps:to_list(Deps),
+                            binary:match(Bytes, <<"pub struct Box">>) =/= nomatch],
+        ?assertNotEqual("source_helpers_actor_helpers/record_types.x", Schema),
+        ok
+    end).
+
+%% Reusing a record name across modules cannot change the actor's bit interpretation.
+-spec incompatible_imported_layout_test_() -> [{string(), fun(() -> ok)}].
+incompatible_imported_layout_test_() ->
+    [{Label, fun() ->
         with_sources([
-            {"root.erl", root("typed_math:value(Value)")},
-            {"typed_math.erl", module(typed_math, ["value/1"], Body)}
+            {"root.erl", root("read_cell:value(Value)")},
+            {"read_cell.erl", module(read_cell, ["value/1"], [
+                "-record(cell, {", Field, "}).\n",
+                "-spec value(#cell{}) -> hls_nums:u32().\n",
+                "value(#cell{}) -> 0.\n"])}
         ], fun(Directory) ->
-            ?assertException(error,
-                {unsupported_xls_source_helper, {typed_math, value, 1}, Reason},
-                prepare(Directory, [])),
+            ?assertException(error, {conflicting_xls_helper_record,cell,_,_}, prepare(Directory, [])),
             ok
         end)
-    end} || {Reason, Body} <- [
-        {local_type_alias, ["-type sample_number(T) :: T.\n",
-            "-spec value(sample_number(hls_nums:u32())) -> sample_number(hls_nums:u32()).\nvalue(Value) -> Value.\n"]},
-        {record_values, ["-record(number, {value :: hls_nums:u32()}).\n",
-            "-spec value(#number{}) -> hls_nums:u32().\n",
-            "value(#number{value = Value}) -> Value.\n"]}
+    end} || {Label, Field} <- [
+        {"same width, different name", "other = 0 :: hls_nums:u32()"},
+        {"same width, different signedness", "value = 0 :: hls_nums:s32()"}
     ]].
+
+%% Equal-width atom fields with the same members can encode opposite bit values.
+-spec incompatible_enum_order_test() -> ok.
+incompatible_enum_order_test() ->
+    with_sources([
+        {"root.erl", [root("enum_reader:bit(#sample{basis = x})"),
+                      "-record(sample, {basis = hls_type:zero() :: x | z}).\n"]},
+        {"enum_reader.erl", module(enum_reader, ["bit/1"], [
+            "-record(sample, {basis = hls_type:zero() :: z | x}).\n",
+            "-spec bit(#sample{}) -> boolean().\nbit(#sample{basis = Basis}) -> Basis =:= x.\n"])}
+    ], fun(Directory) ->
+        ?assertException(error, {conflicting_xls_helper_record,sample,_,_}, prepare(Directory, [])),
+        ok
+    end).
+
+%% BEAM expands a default in a constructor, but never in a record pattern or update.
+-spec untransformed_constructor_marker_test() -> ok.
+untransformed_constructor_marker_test() ->
+    with_sources([
+        {"root.erl", root("raw_default:value(Value)")},
+        {"raw_default.erl", module(raw_default, ["value/1"], [
+            "-record(inner, {v = hls_type:zero() :: hls_nums:u32()}).\n",
+            "-record(outer, {n = #inner{} :: #inner{}}).\n",
+            "-spec value(hls_nums:u32()) -> hls_nums:u32().\n",
+            "value(_) -> O = #outer{}, (O#outer.n)#inner.v.\n"])}
+    ], fun(Directory) ->
+        ?assertError({unsupported_xls_source_helper, {raw_default,value,1}, unexpanded_zero_default},
+                     prepare(Directory, [])),
+        ok
+    end).
+
+%% Parameterized aliases cannot be interpreted in the importing actor's namespace.
+-spec unsupported_imported_alias_test() -> ok.
+unsupported_imported_alias_test() ->
+    with_sources([
+        {"root.erl", root("typed_math:value(Value)")},
+        {"typed_math.erl", module(typed_math, ["value/1"], [
+            "-type sample_number(T) :: T.\n",
+            "-spec value(sample_number(hls_nums:u32())) -> sample_number(hls_nums:u32()).\n",
+            "value(Value) -> Value.\n"])}
+    ], fun(Directory) ->
+        ?assertError({unsupported_xls_source_helper, {typed_math,value,1}, local_type_alias},
+            prepare(Directory, [])),
+        ok
+    end).
 
 %% Erlang imported-function bindings must not accidentally resolve in the actor namespace.
 -spec imported_function_declaration_is_rejected_test() -> ok.

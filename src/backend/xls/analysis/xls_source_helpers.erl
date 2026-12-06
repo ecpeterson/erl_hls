@@ -2,7 +2,7 @@
 -moduledoc "Closes statically named pure source calls before XLS helper and failure analysis. xls_hardware_source supplies the selected actor roots; imported functions keep their own source locations and private helper scope. Built-in and explicitly exported custom providers retain provider dispatch. No source function is executed during discovery.".
 
 %% Extend a selected local graph and retain its source dependencies.
--export([expand/2, dependencies/1, bindings/1]).
+-export([expand/2, dependencies/1, bindings/1, record_names/1]).
 -export_type([snapshot/0]).
 
 -doc "One include-expanded helper module and the preprocessing context used for this compilation.".
@@ -71,6 +71,7 @@ expand(Selected, Original) ->
                 M =/= Module,
                 used_module(M, State)
             ],
+            {ExtraRecords, RecordUses} = imported_records(Selected, State),
             %% Binary metadata is opaque to generic AST walkers: retained host code
             %% must not add providers, failures, records or hardware dependencies.
             Bindings = maps:from_list([
@@ -90,10 +91,17 @@ expand(Selected, Original) ->
             ]),
             Marker =
                 {attribute, 0, hls_source_helpers,
-                    term_to_binary(#{dependencies => Dependencies, bindings => Bindings}, [
-                        deterministic
-                    ])},
-            Rewritten ++ Imported ++ [Marker]
+                    term_to_binary(
+                        #{
+                            dependencies => Dependencies,
+                            bindings => Bindings,
+                            records => RecordUses
+                        },
+                        [
+                            deterministic
+                        ]
+                    )},
+            Rewritten ++ ExtraRecords ++ Imported ++ [Marker]
     end.
 
 -doc "Returns imported source snapshots captured by expand/2, without rereading files or loading modules.".
@@ -115,6 +123,78 @@ bindings(Forms) ->
     case hls_source:find_optional_attribute(Forms, hls_source_helpers) of
         none -> #{};
         {ok, Encoded} -> maps:get(bindings, binary_to_term(Encoded, [safe]))
+    end.
+
+-doc "Returns record names shared with currently selected source helpers, including records nested in their fields. Narrowing an existing selection drops unrelated helpers' records.".
+-spec record_names([hls_source:form()]) -> [atom()].
+record_names(Forms) ->
+    case hls_source:find_optional_attribute(Forms, hls_source_helpers) of
+        none ->
+            [];
+        {ok, Encoded} ->
+            Uses = maps:get(records, binary_to_term(Encoded, [safe]), #{}),
+            lists:usort(
+                lists:append([
+                    Names
+                 || {function, _, Name, Arity, _} <- Forms,
+                    {ok, Names} <- [maps:find({Name, Arity}, Uses)]
+                ])
+            )
+    end.
+
+%% Resolve declarations at their definitions. Only reached helper records enter
+%% the actor's namespace; two owners of the same name must agree on its layout.
+-spec imported_records([hls_source:form()], state()) ->
+    {[hls_source:record_declaration()], #{{atom(), arity()} => [atom()]}}.
+imported_records(Selected, #{
+    root := Root, forms := Functions, helpers := Helpers, sources := Sources
+}) ->
+    Uses = [
+        {Module, {maps:get(Key, Helpers), Arity}, hls_records:value_declarations(Forms, Names)}
+     || {Key = {Module, _, Arity}, Body} <- lists:sort(maps:to_list(Functions)),
+        Names <- [hls_records:references(Body)],
+        Names =/= [],
+        #{snapshot := #{forms := Forms}} <- [maps:get(Module, Sources)]
+    ],
+    SharedNames = lists:usort([N || {_, _, Rs} <- Uses, {attribute, _, record, {N, _}} <- Rs]),
+    ActorNames = [N || {attribute, _, record, {N, _}} <- Selected, lists:member(N, SharedNames)],
+    #{snapshot := #{forms := RootForms}} = maps:get(Root, Sources),
+    ActorRecords = hls_records:value_declarations(RootForms, ActorNames),
+    Layouts = lists:foldl(
+        fun merge_record/2,
+        #{},
+        [{Root, R} || R <- ActorRecords] ++
+            [{Module, R} || {Module, _, Rs} <- Uses, R <- Rs]
+    ),
+    %% A record resolved in a pure helper can become a tagged wire name in
+    %% this actor. Keep the same restriction on nested wire records as local source.
+    Nested = hls_records:references([R || {_, R} <- maps:values(Layouts)]),
+    case [N || N <- Nested, lists:member(N, hls_records:wire_names(Selected))] of
+        [] -> ok;
+        [Wire | _] -> error({nested_hls_wire_record, Wire})
+    end,
+    {
+        [
+            R
+         || {Name, {_, R}} <- lists:sort(maps:to_list(Layouts)), not lists:member(Name, ActorNames)
+        ],
+        maps:from_list([{Key, [N || {attribute, _, record, {N, _}} <- Rs]} || {_, Key, Rs} <- Uses])
+    }.
+
+%% Field descriptors include declaration order, widths, enum order and nested
+%% layouts. Both declarations have already passed the canonical-default check.
+-spec merge_record({module(), hls_source:record_declaration()}, map()) -> map().
+merge_record({Owner, R = {attribute, _, record, {Name, _}}}, Layouts) ->
+    case maps:find(Name, Layouts) of
+        error ->
+            Layouts#{Name => {Owner, R}};
+        {ok, {Owner, _}} ->
+            Layouts;
+        {ok, {Other, Existing}} ->
+            case hls_records:fields(R) =:= hls_records:fields(Existing) of
+                true -> Layouts;
+                false -> error({conflicting_xls_helper_record, Name, Other, Owner})
+            end
     end.
 
 %% Provider source inspected for dispatch is not an imported source dependency.
@@ -363,12 +443,12 @@ prepare_function(Function, Forms) ->
             ],
     lists:last(xls_binary_lower:prepare(Context ++ [Function])).
 
-%% This slice handles values with representation independent of a module-local record namespace.
+%% A pure imported body must have the same semantics before and after source lowering.
 -spec validate_function({module(), atom(), arity()}, definition(), [hls_source:form()]) -> ok.
 validate_function(Key, #{form := Form, specs := Specs}, Forms) ->
     case hls_records:references([Form | Specs]) of
         [] -> ok;
-        _ -> error({unsupported_xls_source_helper, Key, record_values})
+        _ -> check_constructor_defaults(Key, Form, Forms)
     end,
     case local_alias([Form | Specs]) of
         true -> error({unsupported_xls_source_helper, Key, local_type_alias});
@@ -385,6 +465,26 @@ validate_function(Key, #{form := Form, specs := Specs}, Forms) ->
         [] -> ok;
         _ -> error({unsupported_xls_source_helper, Key, parse_transform})
     end.
+
+%% Let OTP distinguish writes, reads and patterns and expand defaults exactly
+%% as it does on BEAM. In an ordinary module hls_type:zero/0 raises if called.
+-spec check_constructor_defaults({module(), atom(), arity()}, hls_source:form(), [hls_source:form()]) ->
+    ok.
+check_constructor_defaults(Key, Form, Forms) ->
+    Declarations = [R || R = {attribute, _, record, _} <- Forms],
+    Expanded = erl_expand_records:module(Declarations ++ [Form], []),
+    case lists:any(fun contains_zero/1, [F || F = {function, _, _, _, _} <- Expanded]) of
+        true -> error({unsupported_xls_source_helper, Key, unexpanded_zero_default});
+        false -> ok
+    end.
+
+%% Includes a zero marker selected by a nested record constructor's default.
+-spec contains_zero(term()) -> boolean().
+contains_zero(T) when is_tuple(T) ->
+    hls_records:is_zero_default(T) orelse contains_zero(tuple_to_list(T));
+contains_zero(L) when is_list(L) -> lists:any(fun contains_zero/1, L);
+contains_zero(_) ->
+    false.
 
 %% A source alias is not a provider descriptor and must not leak into the actor's namespace.
 -spec local_alias(term()) -> boolean().

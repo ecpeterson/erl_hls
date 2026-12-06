@@ -1,7 +1,47 @@
 -module(xls_record_codegen).
 -moduledoc "Renders resolved Erlang records for actor/server lowerers through the generic xls_struct_codec layout machinery. hls_records and hls_type own source resolution and provider semantics; this adapter supplies the checked generated names, struct declaration and physical-stream codecs.".
 %% Render a resolved record and its stream conversions.
--export([declaration/1, decoder/1, encoder/1]).
+-export([declaration/1, decoder/1, encoder/1, definitions/1, forward/2]).
+
+-doc "Emits a record and both stream codecs in its defining module.".
+-spec definitions(hls_source:record_declaration()) -> iodata().
+definitions(Record) ->
+    [declaration(Record), "\n", decoder(Record), "\n", encoder(Record), "\n"].
+
+-doc "Exposes the original struct and codec names through another module, preserving DSLX type identity and the parameterized stream width.".
+-spec forward(hls_source:record_declaration(), string()) -> iodata().
+forward(Record = {attribute, _, record, {Name, _}}, Module) ->
+    Struct = xls_names:record_type(Name),
+    Codec = xls_names:record_codec(Name),
+    [
+        "pub type ",
+        Struct,
+        " = ",
+        Module,
+        "::",
+        Struct,
+        ";\n",
+        "pub fn ",
+        Codec,
+        "_from_bits<N: u32>(raw: bits[N]) -> ",
+        Struct,
+        " { ",
+        Module,
+        "::",
+        Codec,
+        "_from_bits(raw) }\n",
+        "pub fn bits_from_",
+        Codec,
+        "(value: ",
+        Struct,
+        ") -> bits[",
+        integer_to_list(hls_records:width(Record)),
+        "] { ",
+        Module,
+        "::bits_from_",
+        Codec,
+        "(value) }\n\n"
+    ].
 
 -doc "Emits a public DSLX struct from a checked source record. Field types must be resolved and generated names validated; referenced provider types must be declared or imported.".
 -spec declaration(hls_source:record_declaration()) -> iodata().

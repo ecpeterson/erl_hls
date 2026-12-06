@@ -210,6 +210,7 @@
       "group": "test",
       "default_stage": "_build/source-helpers",
       "dependencies": [
+        "test/xls_remote_selection.hrl",
         "test/xls_remote_selection_fixture.erl",
         "test/xls_remote_selector.erl",
         "test/xls_remote_value_bias.erl",

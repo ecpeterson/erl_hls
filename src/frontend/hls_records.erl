@@ -4,7 +4,7 @@ Source record analysis used by hls_pack and XLS lowering. Resolves declarations,
 """.
 %% Source declaration resolution and dependency queries.
 -export([resolve/1, resolve/2, references/1, declarations/2, used/1, wire_names/1, find/2]).
--export([resolve_type/2]).
+-export([resolve_type/2, value_declarations/2]).
 
 %% Record fields, values and defaults.
 -export([values/2, fields/1, width/1, field_name/1, validate_defaults/1, is_zero_default/1]).
@@ -42,6 +42,19 @@ resolve(Forms, Extra) ->
         end
      || Form <- Forms
     ].
+
+-doc "Resolves the named value records and their nested field declarations in this module's own type namespace. Checks every reached field and its default.".
+-spec value_declarations([hls_source:form()], [atom()]) -> [hls_source:record_declaration()].
+value_declarations(Forms, Names) ->
+    Resolve = fun(Name) ->
+        {attribute, L, record, {Name, Fields}} = find(Forms, Name),
+        R = {attribute, L, record, {Name, [resolve_field(F, Forms, [Name]) || F <- Fields]}},
+        ok = validate_defaults(R),
+        R
+    end,
+    Direct = lists:map(Resolve, Names),
+    %% Resolved descriptors already contain the complete nested layout.
+    Direct ++ lists:map(Resolve, references(Direct) -- Names).
 
 %% A typed zero opts its field into HLS layout rules, even in a host-only record.
 -spec typed_zero(tuple()) -> boolean().
@@ -229,8 +242,8 @@ resolve_type(List, Forms, Stack) when is_list(List) ->
 resolve_type(Value, _Forms, _Stack) ->
     Value.
 
-%% A pure helper module has no actor wire namespace; its record types still
-%% resolve so import validation can reject them with the owning function name.
+%% Pure helper modules have no actor wire namespace; their record types resolve
+%% against local declarations before the actor assigns a boundary representation.
 -spec tagged_record(atom(), [hls_source:form()]) -> boolean().
 tagged_record(Name, Forms) ->
     case hls_source:find_optional_attribute(Forms, hls_tags) of
