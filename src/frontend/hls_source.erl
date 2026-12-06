@@ -24,7 +24,9 @@ hls_pack captures this context during BEAM compilation; hls_compile, xls_parse a
 -export([library_file/2]).
 
 %% Preprocessed form queries.
--export([find_attribute/2, find_optional_attribute/2, find_function/3, find_spec/3]).
+-export([
+    find_attribute/2, find_optional_attribute/2, find_function/3, find_spec/3, expand_type_alias/2
+]).
 %% Shared type contracts.
 -export_type([
     context/0,
@@ -366,6 +368,25 @@ application_includes() ->
         {error, bad_name} -> [filename:absname("include")];
         Application -> [filename:join(Application, "include")]
     end.
+
+-doc "Expands outer zero-argument local type aliases in their defining module. Other source types and unknown names are returned unchanged.".
+-spec expand_type_alias(term(), [form()]) -> term().
+expand_type_alias(Type, Forms) -> expand_type_alias(Type, Forms, []).
+
+%% Follow only the outer name. Nested type arguments often have their own context.
+-spec expand_type_alias(term(), [form()], [atom()]) -> term().
+expand_type_alias(Type = {user_type, _, Name, []}, Forms, Seen) ->
+    case lists:member(Name, Seen) of
+        true ->
+            error({recursive_hls_type, Name});
+        false ->
+            case [Body || {attribute, _, type, {N, Body, []}} <- Forms, N =:= Name] of
+                [Body] -> expand_type_alias(Body, Forms, [Name | Seen]);
+                _ -> Type
+            end
+    end;
+expand_type_alias(Type, _Forms, _Seen) ->
+    Type.
 
 -doc "Returns the first named attribute's value; raises when it is absent.".
 -spec find_attribute([form()], atom()) -> term().

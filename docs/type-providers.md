@@ -37,6 +37,22 @@ Import discovery visits only the selected hardware source and nested type argume
 
 Compiler provider dispatch, built-in companions and typed codec renderers live together in [backend/xls/types](../src/backend/xls/types/README.md); see the [backend directory map](../src/backend/xls/README.md) for their expression, actor and emission collaborators.
 
+## Source constructor arguments
+
+A provider can declare how the compiler reads each argument of a source type.
+For example, `hls_vec` declares `-hls_type_arguments({vector, [type, literal]}).`
+and `hls_set` declares `-hls_type_arguments({set, [atom_domain]}).`
+A `type` argument carries a concrete type descriptor, including a nested
+collection, value record or enum. A `literal` argument carries an integer or
+atom. An `atom_domain` requires a finite source atom type and carries its enum
+descriptor, even for a singleton. Thus the same source atom can name a member
+domain in one position and remain an ordinary atom in another.
+
+Declarations apply per constructor and arity. Undeclared constructors retain
+their literal and nested non-enum arguments and reject nested enum descriptors.
+The compiler reads these attributes from the provider's compiled module. Its
+XLS companion still defines which operations preserve element types.
+
 ## Finite atom unions
 
 Typed actor fields and concrete local helper signatures can use ordinary Erlang

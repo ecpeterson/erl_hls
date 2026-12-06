@@ -6,7 +6,7 @@ aliases; it does not load providers or interpret general Erlang types. Source
 member order is retained as the codec order, including through nested unions.
 """.
 %% Source type resolution used by records and concrete helper signatures.
--export([resolve/2, descriptor/2, set_descriptor/2]).
+-export([resolve/2, descriptor/2]).
 
 -doc "Replaces a finite atom union or local alias with a self-contained descriptor annotation; leaves other types unchanged.".
 -spec resolve(erl_parse:abstract_type(), [hls_source:form()]) -> term().
@@ -15,25 +15,6 @@ resolve(Type, Forms) ->
         {ok, Descriptor} -> {hls_enum_type, element(2, Type), Descriptor};
         none -> Type
     end.
-
--doc "Resolves a finite set's member declaration, including zero-argument local aliases. Returns none for unrelated source types.".
--spec set_descriptor(term(), [hls_source:form()]) -> {ok, hls_type:descriptor()} | none.
-set_descriptor(Type, Forms) -> set_descriptor(Type, Forms, []).
-
-%% Only the member codebook participates in the encoding. The outer name can be a local alias.
--spec set_descriptor(term(), [hls_source:form()], [atom()]) -> {ok, hls_type:descriptor()} | none.
-set_descriptor({remote_type, _, [{atom, _, hls_set}, {atom, _, set}, [T]]}, Forms, _) ->
-    case descriptor(T, Forms) of
-        {ok, Enum} -> {ok, hls_set:set(Enum)};
-        none -> error({invalid_hls_set_element_type, T})
-    end;
-set_descriptor({user_type, _, Name, []}, Forms, Stack) ->
-    case alias_body(Name, Forms, Stack) of
-        {ok, Body} -> set_descriptor(Body, Forms, [Name | Stack]);
-        none -> none
-    end;
-set_descriptor(_, _, _) ->
-    none.
 
 -doc "Returns the codec descriptor for a finite atom union, or none for unsupported/non-enum types.".
 -spec descriptor(term(), [hls_source:form()]) -> {ok, hls_type:descriptor()} | none.
@@ -79,23 +60,15 @@ members({type, _, union, Types}, Forms, Stack) ->
         true -> none;
         false -> {ok, lists:append([Atoms || {ok, Atoms} <- Parts])}
     end;
-members({user_type, _, Name, []}, Forms, Stack) ->
-    case alias_body(Name, Forms, Stack) of
-        {ok, Body} -> members(Body, Forms, [Name | Stack]);
-        none -> none
-    end;
-members(_, _Forms, _Stack) ->
-    none.
-
-%% Scalar enums and sets expand local names in the same source namespace.
--spec alias_body(atom(), [hls_source:form()], [atom()]) -> {ok, term()} | none.
-alias_body(Name, Forms, Stack) ->
+members(Type = {user_type, _, Name, []}, Forms, Stack) ->
     case lists:member(Name, Stack) of
         true ->
             error({recursive_hls_atom_type, lists:reverse([Name | Stack])});
         false ->
-            case [Body || {attribute, _, type, {N, Body, []}} <- Forms, N =:= Name] of
-                [Body] -> {ok, Body};
-                _ -> none
+            case hls_source:expand_type_alias(Type, Forms) of
+                Type -> none;
+                Body -> members(Body, Forms, [Name | Stack])
             end
-    end.
+    end;
+members(_, _Forms, _Stack) ->
+    none.

@@ -99,12 +99,12 @@ shape({remote_type, _, [{atom, _, M}, {atom, _, F}, [Element, _]]}, Forms) when
 shape({remote_type, _, [{atom, _, hls_ring}, {atom, _, ring}, [Element, _]]}, Forms) ->
     {ring, shape(Element, Forms)};
 shape(Type, Forms) ->
-    case hls_atom_types:descriptor(Type, Forms) of
-        {ok, Descriptor} ->
-            {enum, Descriptor};
-        none ->
-            case hls_atom_types:set_descriptor(Type, Forms) of
-                {ok, Set} -> {set, Set};
+    case hls_source:expand_type_alias(Type, Forms) of
+        Set = {remote_type, _, [{atom, _, hls_set}, {atom, _, set}, [_]]} ->
+            {set, hls_type:descriptor(hls_records:resolve_type(Set, Forms))};
+        Scalar ->
+            case hls_atom_types:descriptor(Scalar, Forms) of
+                {ok, Descriptor} -> {enum, Descriptor};
                 none -> shape(Type)
             end
     end.
