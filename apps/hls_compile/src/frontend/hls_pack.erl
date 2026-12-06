@@ -44,13 +44,14 @@ parse_transform(Forms0, Options) ->
         ]},
     {eof, Line} = EOFForm,
 
+    %% A fieldless record matches its tag without reading the bound tuple.
     PackForm =
         {function, Line, pack, 1, [
-            {clause, Line, [{match, Line, {var, Line, 'Record'}, {record, Line, Tag, []}}], [], [
+            {clause, Line, [{match, Line, {var, Line, '_Record'}, {record, Line, Tag, []}}], [], [
                 {bin, Line, [
                     {bin_element, Line,
                         {call, Line, {remote, Line, {atom, Line, hls_type}, {atom, Line, pack}}, [
-                            {record_field, Line, {var, Line, 'Record'}, Tag,
+                            {record_field, Line, {var, Line, '_Record'}, Tag,
                                 {atom, Line, FieldAtom}},
                             descriptor_expression(hls_type:descriptor(Desc), Line)
                         ]},

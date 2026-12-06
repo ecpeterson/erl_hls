@@ -22,16 +22,20 @@ runs:
         done
         # Scope sources to these commands; keep runner configuration and signature checks.
         apt_options=(
-          -o "Dir::Etc::sourcelist=$GITHUB_ACTION_PATH/ubuntu.sources"
           -o "Dir::Etc::sourceparts=-"
           -o Acquire::Retries=2
           -o Acquire::http::Timeout=15
           -o Acquire::https::Timeout=15
         )
-        # Bound network phases separately so a slow mirror cannot consume the test budget.
-        sudo timeout --kill-after=10s 60s apt-get "${apt_options[@]}" update --error-on=any
-        sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" install \
-          --yes --no-install-recommends --download-only "${packages[@]}"
-        # Do not interrupt dpkg or allow another download during package installation.
-        sudo apt-get "${apt_options[@]}" install \
-          --yes --no-install-recommends --no-download "${packages[@]}"
+        for sources in ubuntu.sources kernel-org.sources; do
+          options=("${apt_options[@]}" -o "Dir::Etc::sourcelist=$GITHUB_ACTION_PATH/$sources")
+          if sudo timeout --kill-after=10s 60s apt-get "${options[@]}" update --error-on=any &&
+             sudo timeout --kill-after=10s 120s apt-get "${options[@]}" install \
+               --yes --no-install-recommends --download-only "${packages[@]}"; then
+            # Run dpkg once, using only packages from the completed download.
+            sudo apt-get "${options[@]}" install --yes --no-install-recommends --no-download "${packages[@]}"
+            exit 0
+          fi
+          echo "::warning::Failed to fetch RTL packages using $sources"
+        done
+        exit 1
