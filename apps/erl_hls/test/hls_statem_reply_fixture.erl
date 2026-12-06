@@ -6,8 +6,6 @@
 -hls_data(cell).
 -hls_tags([wait, release, read, duplicate, explode, report, wrong]).
 -hls_phases([waiting, draining]).
--hls_outputs([reply]).
--hls_reply_port(reply).
 -hls_mailbox_capacity(4).
 -hls_pending_calls(2).
 -hls_continuations([drain]).

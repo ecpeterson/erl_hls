@@ -19,7 +19,7 @@ Output backpressure can suspend a step. Later input cannot overtake the continua
 
 ## State machines
 
-`hls_statem` uses the same `From` type, capacity declaration and reply contract. Declare `-hls_reply_port(reply)` and include `reply` in `-hls_outputs(...)`; route it to the requesting host. Callbacks receive `Phase({call, From}, Request, Data)`. Call the CPU adapter with `hls_statem:call/2,3` or ordinary `gen_server` request functions. Hardware uses the generated service contract and existing fabric proxy. A synchronous request must target exactly one actor.
+`hls_statem` uses the same `From` type, capacity declaration and reply contract. The compiler supplies a logical output named `reply`. Route it to the requesting host in the topology. An actor that only replies can omit `-hls_outputs(...)`. Callbacks receive `Phase({call, From}, Request, Data)`. Call the CPU adapter with `hls_statem:call/2,3` or ordinary `gen_server` request functions. Hardware uses the generated service contract and existing fabric proxy. A synchronous request must target exactly one actor.
 
 Consume the request and save `From` in typed data, or reply immediately:
 

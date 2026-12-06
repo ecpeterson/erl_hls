@@ -41,8 +41,9 @@ slots retain Padding. Empty membership completes after the whole entry commits.
 Partial values remain private; `info` exposes membership progress. Only one
 gather or reduction may be active, and mismatched contributions postpone.
 
-Retained calls opt in with `-hls_pending_calls(N)`, `-hls_reply_port(Port)` and
-`-hls_replies(...)`. `Phase({call, From}, Request, Data)` consumes the request
+Retained calls opt in with `-hls_pending_calls(N)` and `-hls_replies(...)`.
+Hardware publishes replies on the implicit `reply` output.
+`Phase({call, From}, Request, Data)` consumes the request
 and may save `From` in typed state. Any ordinary or named internal callback
 can complete it with `[{reply, From, Reply}]`, optionally followed by one
 `next_event` action. Calls cannot postpone or contribute to a reduction.

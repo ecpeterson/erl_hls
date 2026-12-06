@@ -6,8 +6,7 @@
 -hls_data(cell).
 -hls_phases([active]).
 -hls_tags([select_profile, query_profile, apply_profile, controller_failure, profile_status, profile_applied]).
--hls_outputs([effect, reply]).
--hls_reply_port(reply).
+-hls_outputs([effect]).
 -hls_mailbox_capacity(4).
 -hls_pending_calls(1).
 -hls_replies([{select_profile, [profile_status]}, {query_profile, [profile_status]}]).

@@ -210,7 +210,7 @@ prepare_interface(Forms, PhaseNames) ->
 declarations(Forms, PhaseNames) ->
     ok = xls_names:actor(Forms, hls_statem),
     MessageNames = hls_actor_source:tags(Forms),
-    OutputNames = hls_source:find_attribute(Forms, hls_outputs),
+    OutputNames = xls_names:outputs(Forms),
     Capacity = hls_source:find_attribute(Forms, hls_mailbox_capacity),
     DataName = hls_source:find_attribute(Forms, hls_data),
     ok = validate_names(PhaseNames, MessageNames, OutputNames, DataName),
@@ -229,14 +229,14 @@ declarations(Forms, PhaseNames) ->
         output_names => OutputNames,
         capacity => Capacity,
         continuations => xls_statem_continuation:names(Forms),
-        retained_calls => retained_calls(Forms, OutputNames),
+        retained_calls => retained_calls(Forms),
         data_name => DataName,
         records => Records
     }.
 
-%% Retained replies leave through one declared output; it must route back to the owning host.
--spec retained_calls([hls_source:form()], [atom()]) -> none | map().
-retained_calls(Forms, Outputs) ->
+%% Both actor vocabularies publish call completions on the reply output.
+-spec retained_calls([hls_source:form()]) -> none | map().
+retained_calls(Forms) ->
     case hls_source:find_optional_attribute(Forms, hls_server_contract) of
         {ok, Contract} ->
             Contract#{
@@ -248,21 +248,19 @@ retained_calls(Forms, Outputs) ->
                     end
             };
         none ->
-            statem_calls(Forms, Outputs)
+            statem_calls(Forms)
     end.
 
 %% Native state-machine declarations retain their explicit caller-storage bound.
--spec statem_calls([hls_source:form()], [atom()]) -> none | map().
-statem_calls(Forms, Outputs) ->
+-spec statem_calls([hls_source:form()]) -> none | map().
+statem_calls(Forms) ->
     case hls_source:find_optional_attribute(Forms, hls_pending_calls) of
         none ->
             none;
         {ok, _} ->
             Contract = hls_service_contract:from_forms(Forms),
-            Port = hls_source:find_attribute(Forms, hls_reply_port),
-            true = lists:member(Port, Outputs),
             true = map_size(maps:get(calls, Contract)) > 0,
-            Contract#{port => Port}
+            Contract#{port => reply}
     end.
 
 prepare_callbacks(Forms, Declarations) ->

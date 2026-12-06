@@ -5,8 +5,6 @@
 -export([init/1, idle/3, collecting/3, ready/3, reduce/3]).
 -hls_data(cell).
 -hls_phases([idle, collecting, ready]).
--hls_outputs([reply]).
--hls_reply_port(reply).
 -hls_mailbox_capacity(4).
 -hls_tags([run, value, release, result]).
 -hls_pending_calls(1).

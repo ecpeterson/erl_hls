@@ -4,7 +4,7 @@
 %% Shared record, enum and import spellings used by renderers.
 -export([record_type/1, record_codec/1, enum_member/1, keyword/1, import_alias/1]).
 %% Validate source namespaces against generated actor declarations.
--export([actor/2, reduction/3, wire_tags/1]).
+-export([actor/2, outputs/1, reduction/3, wire_tags/1]).
 
 %% Keep the established artifact spelling (only the first underscore is
 %% removed). Codec declarations and every caller must use the same stem.
@@ -60,9 +60,9 @@ control_names(Forms, Kind) ->
             ok;
         hls_statem ->
             Phases = hls_source:find_attribute(Forms, hls_phases),
-            Outputs = hls_source:find_attribute(Forms, hls_outputs),
+            Ports = output_ports(Forms),
             ok = count(phase, Phases, 256),
-            ok = count(output, Outputs, 255),
+            ok = count(output, Ports, 255),
             lists:foreach(
                 fun(Phase) ->
                     case
@@ -84,9 +84,23 @@ control_names(Forms, Kind) ->
                 Phases
             ),
             ok = enum(phase, declared(Forms, hls_phases, phase), #{}),
-            Ports = declared(Forms, hls_outputs, output),
             ok = enum(output, Ports, #{}),
             port_channels(Ports)
+    end.
+
+-doc "Returns actor output names in interface order. A native actor with pending calls gets a reply output after its declared ports unless it already lists reply.".
+-spec outputs([hls_source:form()]) -> [atom()].
+outputs(Forms) ->
+    [Name || {Name, _Origin} <- output_ports(Forms)].
+
+%% Check the implicit name in the same namespaces and capacity as declared ports.
+-spec output_ports([hls_source:form()]) -> [{atom(), map()}].
+output_ports(Forms) ->
+    Ports = declared(Forms, hls_outputs, output),
+    Pending = hls_source:find_optional_attribute(Forms, hls_pending_calls),
+    case {Pending, lists:keymember(reply, 1, Ports)} of
+        {{ok, _}, false} -> Ports ++ [{reply, generated(reply)}];
+        _ -> Ports
     end.
 
 port_channels(Ports) ->
