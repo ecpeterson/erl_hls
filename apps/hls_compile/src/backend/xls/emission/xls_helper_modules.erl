@@ -4,7 +4,7 @@
 %% Restore source ownership after shared semantic analysis.
 -export([qualify/2, imports/1]).
 %% Build dependency documents without writing files or rendering text early.
--export([emit/3]).
+-export([emit/3, records/5]).
 -export_type([owner/0]).
 
 -doc "A source helper's generated module identity, local function spelling and Erlang visibility within the actor bundle.".
@@ -53,7 +53,7 @@ owners(Forms) ->
             Namespace = identifier(Root) ++ "_helpers",
             Values = maps:values(Bindings),
             Reserved =
-                ["hls_failure"] ++
+                ["hls_failure"] ++ record_symbols(xls_source_helpers:record_names(Forms)) ++
                     [identifier(M) || #{module := M} <- Values] ++
                     [xls_names:import_alias(I) || I <- xls_dslx_imports:companions(Forms)],
             Named = maps:map(
@@ -102,6 +102,23 @@ owners(Forms) ->
             end
     end.
 
+%% Codec wrappers and aliases occupy the same DSLX namespace as imported functions.
+-spec record_symbols([atom()]) -> [string()].
+record_symbols([]) ->
+    [];
+record_symbols(Names) ->
+    [
+        "Tag"
+        | lists:append([
+            [
+                xls_names:record_type(N),
+                "bits_from_" ++ xls_names:record_codec(N),
+                xls_names:record_codec(N) ++ "_from_bits"
+            ]
+         || N <- Names
+        ])
+    ].
+
 %% Valid ordinary source names stay readable; the escape prefix is reserved here.
 -spec identifier(atom()) -> string().
 identifier(Name) ->
@@ -119,10 +136,72 @@ identifier(Name) ->
 -spec escape(atom()) -> string().
 escape(Name) -> "erl_escape_" ++ binary_to_list(binary:encode_hex(atom_to_binary(Name), lowercase)).
 
+-doc "Places records used in imported functions in one actor-scoped DSLX module. Each caller uses aliases to the same nominal structs and codec implementations; the actor continues to export its original types and codecs.".
+-spec records(
+    map(), [hls_source:form()], [hls_source:record_declaration()], [xls_helpers:helper()], map()
+) ->
+    xls_actor_codegen:spec().
+records(Spec = #{data_name := Data, imports := Imports}, Forms, Records, Helpers, Enums) ->
+    Names = xls_source_helpers:record_names(Forms),
+    case Names of
+        [] ->
+            Spec#{
+                record_declarations => [xls_record_codegen:definitions(R) || R <- Records],
+                helper_modules => emit(Helpers, Data, Enums)
+            };
+        _ ->
+            Namespace = identifier(hls_source:find_attribute(Forms, module)) ++ "_helpers",
+            FunctionNames = [N || #{owner := #{name := N}} <- Helpers],
+            Alias = schema_name(
+                "record_types", FunctionNames ++ [xls_names:import_alias(I) || I <- Imports]
+            ),
+            Import = list_to_atom(Namespace ++ "." ++ Alias),
+            Shared = [R || R = {attribute, _, record, {N, _}} <- Records, lists:member(N, Names)],
+            Declarations = [
+                case lists:member(N, Names) of
+                    true -> xls_record_codegen:forward(R, Alias);
+                    false -> xls_record_codegen:definitions(R)
+                end
+             || R = {attribute, _, record, {N, _}} <- Records
+            ],
+            Schema = #{
+                preamble => xls_dslx_imports:emit([hls_bits], xls_dslx_imports:companions(Shared)),
+                body => [
+                    xls_actor_codegen:tag_declaration(Spec),
+                    [xls_record_codegen:definitions(R) || R <- Shared]
+                ]
+            },
+            Modules = emit(Helpers, Data, Enums, {Import, Alias, Shared}),
+            Spec#{
+                record_declarations => #{
+                    tag => ["pub type Tag = ", Alias, "::Tag;\n\n"], records => Declarations
+                },
+                imports := [Import | Imports],
+                helper_modules => Modules#{filename:join(Namespace, Alias ++ ".x") => Schema}
+            }
+    end.
+
+%% A real feature module or provider may already own the natural alias.
+-spec schema_name(string(), [string()]) -> string().
+schema_name(Name, Reserved) ->
+    case lists:member(Name, Reserved) of
+        true -> schema_name(Name ++ "_", Reserved);
+        false -> Name
+    end.
+
+%% Record imports are absent from bundles whose helpers use only scalar and tuple values.
+-type schema() :: none | {atom(), string(), [hls_source:record_declaration()]}.
+
 -doc "Builds one document per imported source module, with private callees before their callers. Cross-module function dependencies must also form an acyclic module import graph; DSLX rejects circular imports even without recursive functions.".
 -spec emit([xls_helpers:helper()], atom(), map()) ->
     #{file:filename() => xls_emitted:module_document()}.
 emit(Helpers, DataName, EnumAtoms) ->
+    emit(Helpers, DataName, EnumAtoms, none).
+
+%% Emit only the record and module dependencies used by this helper graph.
+-spec emit([xls_helpers:helper()], atom(), map(), schema()) ->
+    #{file:filename() => xls_emitted:module_document()}.
+emit(Helpers, DataName, EnumAtoms, Schema) ->
     Imported = [H || H <- Helpers, maps:is_key(owner, H)],
     Modules = lists:usort([M || #{owner := #{module := M}} <- Imported]),
     Graph = maps:from_list([
@@ -137,7 +216,7 @@ emit(Helpers, DataName, EnumAtoms) ->
      || M <- Modules
     ]),
     _ = lists:foldl(fun(M, Done) -> visit(M, Graph, [], Done) end, #{}, Modules),
-    maps:from_list([document(M, Imported, Graph, DataName, EnumAtoms) || M <- Modules]).
+    maps:from_list([document(M, Imported, Graph, DataName, EnumAtoms, Schema) || M <- Modules]).
 
 %% Inspect typed helper-call nodes only; printed provider code is not metadata.
 -spec calls(term()) -> [atom()].
@@ -168,9 +247,9 @@ visit(Module, Graph, Path, Done) ->
     end.
 
 %% Each module needs its provider imports and only the source modules it calls.
--spec document(atom(), [xls_helpers:helper()], #{atom() => [atom()]}, atom(), map()) ->
+-spec document(atom(), [xls_helpers:helper()], #{atom() => [atom()]}, atom(), map(), schema()) ->
     {file:filename(), xls_emitted:module_document()}.
-document(Module, Helpers, Graph, DataName, EnumAtoms) ->
+document(Module, Helpers, Graph, DataName, EnumAtoms, Schema) ->
     Own = [H || H = #{owner := #{module := M}} <- Helpers, M =:= Module],
     [#{owner := #{path := Path}} | _] = Own,
     Dependencies = maps:get(Module, Graph),
@@ -180,9 +259,10 @@ document(Module, Helpers, Graph, DataName, EnumAtoms) ->
         lists:member(M, Dependencies)
     ]),
     SupportImports = lists:usort(lists:append([Is || #{imports := Is} <- Own])),
+    {RecordImports, Types} = record_bindings(Schema, Own),
     Preamble = [
         "// Generated source helpers; failure codes belong to the enclosing actor bundle.\n",
-        xls_dslx_imports:emit([hls_failure], SupportImports ++ SourceImports),
+        xls_dslx_imports:emit([hls_failure], SupportImports ++ SourceImports ++ RecordImports),
         "\n"
     ],
     Bodies = [
@@ -193,7 +273,25 @@ document(Module, Helpers, Graph, DataName, EnumAtoms) ->
         )
      || H = #{owner := #{name := N}, clauses := C} <- Own
     ],
-    {Path, #{preamble => Preamble, body => lists:join("\n", Bodies)}}.
+    {Path, #{preamble => Preamble, body => [Types, lists:join("\n", Bodies)]}}.
+
+%% Aliases retain ordinary local type names in each helper's function signatures and expressions.
+-spec record_bindings(schema(), [xls_helpers:helper()]) -> {[atom()], iodata()}.
+record_bindings(none, _) ->
+    {[], []};
+record_bindings({Import, Alias, Records}, Own) ->
+    Names = lists:usort(lists:append([Ns || #{record_names := Ns} <- Own])),
+    case [R || R = {attribute, _, record, {Name, _}} <- Records, lists:member(Name, Names)] of
+        [] ->
+            {[], []};
+        Used ->
+            {[Import], [
+                "type Tag = ",
+                Alias,
+                "::Tag;\n",
+                [xls_record_codegen:forward(R, Alias) || R <- Used]
+            ]}
+    end.
 
 %% Same-module calls are unqualified; calls to other source modules remain remote.
 -spec local_calls(term(), atom()) -> term().

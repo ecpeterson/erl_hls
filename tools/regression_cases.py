@@ -210,6 +210,9 @@ def source_helpers(c: Case) -> None:
         name="remote-values-fixtures")
     c.interpret("xls_remote_values.x")
     c.interpret("source_helpers.x")
+    c.erl("ok = xls_cross_actor_tags_dslx:write(hd(init:get_plain_arguments())), halt().",
+        name="cross-actor-tag-fixtures")
+    c.interpret("cross_actor_tags.x")
     for kind in ("constant", "dynamic"):
         c.convert(kind, kind + "_probe", "source_helpers.x")
     c.command("source-helper-optimization", [sys.executable,

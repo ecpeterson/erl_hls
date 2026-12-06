@@ -38,6 +38,19 @@ assertions() -> [
         || KeepLeft <- [false, true], X <- values(), Y <- values()],
     [io_lib:format("  assert_eq(constant_probe(u32:~p, u32:~p), u32:~p);\n",
         [X, Y, xls_remote_selector:choose(true, X, Y)]) || X <- values(), Y <- values()],
+    "}\n",
+    "#[test]\nfn actor_calls_record_helper() {\n",
+    "  assert_eq(Tag::NONE as u8, u8:0);\n",
+    [io_lib:format("  assert_eq(Tag::~s as u8, u8:~p);\n",
+                   [string:uppercase(atom_to_list(Tag)), xls_remote_selection_fixture:pack_tag(Tag)])
+     || Tag <- [error, cell, value, idle]],
+    [io_lib:format(
+        "  let o = enter(Phase::SELECTING, Phase::SELECTING, Cell { value: u32:~p });\n"
+        "  assert_eq(o.failure, hls_failure::NONE);\n"
+        "  assert_eq(o.data.value, u32:~p);\n"
+        "  assert_eq(value_from_bits(entry_effect(o.effects, u8:0).frame.payload).value, u32:~p);\n",
+        [V, Expected, Expected])
+     || V <- values(), {cell, Expected} <- [xls_remote_selector:update({cell, V}, {value, 7})]],
     "}\n"
 ].
 

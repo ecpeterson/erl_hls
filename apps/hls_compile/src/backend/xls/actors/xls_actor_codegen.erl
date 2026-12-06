@@ -1,7 +1,7 @@
 -module(xls_actor_codegen).
 -moduledoc "Assembles common actor declarations, dispatch and entry effects from the checked spec produced by xls_statem_lower. Dedicated and fabric execution backends supply the execution body; xls_emitted allocates failure references and renders the complete DSLX document.".
 %% Complete actor artifacts and byte-only convenience rendering.
--export([artifact/3, emit/3]).
+-export([artifact/3, emit/3, tag_declaration/1]).
 %% Execution-backend fragments using the same checked callback semantics.
 -export([entry_expression/4, input_tag_ok/3, reply_failure_binding/1]).
 -export_type([spec/0]).
@@ -34,7 +34,8 @@
     output_names := [atom(), ...],
     data_name := atom(),
     data_width := non_neg_integer(),
-    record_declarations := xls_dslx:value(),
+    record_declarations :=
+        xls_dslx:value() | #{tag := xls_dslx:value(), records := xls_dslx:value()},
     helper_functions := xls_dslx:value(),
     helper_modules := #{file:filename() => xls_emitted:module_document()},
     init := xls_init:lowered(),
@@ -59,8 +60,13 @@ emit(Spec, RuntimeImports, Body) ->
 -spec artifact(spec(), [atom()], xls_dslx:value()) -> xls_emitted:artifact().
 artifact(Spec, RuntimeImports, Body) ->
     Reductions = maps:get(reductions, Spec, none),
+    {Tag, Records} =
+        case maps:get(record_declarations, Spec) of
+            #{tag := T, records := Rs} -> {T, Rs};
+            Rs -> {tag_declaration(Spec), Rs}
+        end,
     Common = [
-        maps:get(record_declarations, Spec),
+        Records,
         maps:get(helper_functions, Spec),
         xls_statem_reduction_codegen:declarations(Reductions),
         xls_statem_gather_codegen:declarations(maps:get(gathers, Spec, none)),
@@ -78,7 +84,7 @@ artifact(Spec, RuntimeImports, Body) ->
     ],
     xls_emitted:new(
         maps:get(failure_locations, Spec),
-        preamble(Spec, RuntimeImports),
+        preamble(Spec, RuntimeImports, Tag),
         Common,
         maps:get(helper_modules, Spec)
     ).
@@ -88,16 +94,15 @@ artifact(Spec, RuntimeImports, Body) ->
 %%%
 
 %% Declares the actor vocabulary and imports optional runtime modules.
--spec preamble(spec(), [atom()]) -> xls_dslx:value().
+-spec preamble(spec(), [atom()], xls_dslx:value()) -> xls_dslx:value().
 preamble(
     #{
         imports := Imports,
         capacity := Capacity,
-        phases := Phases,
-        message_names := MessageNames,
-        data_name := DataName
+        phases := Phases
     } = Spec,
-    RuntimeImports
+    RuntimeImports,
+    Tag
 ) ->
     Reductions = maps:get(reductions, Spec, none),
     [
@@ -124,6 +129,20 @@ preamble(
         "const MAILBOX_DEPTH = u32:",
         integer_to_list(Capacity),
         ";\n\n",
+        Tag,
+        phase_declaration(Phases),
+        "pub enum Directive : u2 {\n",
+        "  CONSUME = u2:0,\n",
+        "  POSTPONE = u2:1,\n",
+        "  FAIL = u2:2,\n",
+        "}\n\n"
+    ].
+-doc "Declares the actor's complete tag vocabulary in its owning DSLX module. The shared record module uses the same numeric assignments for state, messages and private operations.".
+-spec tag_declaration(map()) -> xls_dslx:value().
+tag_declaration(
+    Spec = #{message_names := MessageNames, data_name := DataName, reductions := Reductions}
+) ->
+    [
         "pub enum Tag : u8 {\n",
         "  NONE = u8:0,\n",
         "  ERROR = u8:1,\n",
@@ -142,14 +161,9 @@ preamble(
         ],
         reduction_tag_member(Reductions, MessageNames),
         xls_statem_gather_codegen:tags(Spec, MessageNames),
-        "}\n\n",
-        phase_declaration(Phases),
-        "pub enum Directive : u2 {\n",
-        "  CONSUME = u2:0,\n",
-        "  POSTPONE = u2:1,\n",
-        "  FAIL = u2:2,\n",
         "}\n\n"
     ].
+
 %% Checked mask openings use a compiler-inserted bounded shift for the high-bit check.
 -spec reduction_imports(none | map()) -> [atom()].
 reduction_imports(none) ->
