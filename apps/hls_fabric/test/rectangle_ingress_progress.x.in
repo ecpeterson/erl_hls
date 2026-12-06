@@ -1,0 +1,92 @@
+// Finite generated-clock stimulus. The driver scores accepted output words and source take edges.
+import domain_stream as stream;
+import domain_codes;
+import domain_frames as framing;
+
+const HORIZON = u32:160;
+
+// The first two cases depend on the later host gate. The final case opens both before work.
+struct Scenario { id: u32, peer: bool, consumed: bool, ordered: bool }
+
+// Start through the public session and management words; no actor state is preloaded.
+fn activate() -> stream::State {
+  let reset = stream::tick(zero!<stream::State>(), stream::Inputs {
+    reset:true, ..zero!<stream::Inputs>() }).state;
+  let bound = stream::tick(reset, stream::Inputs {
+    transport_reset:true, transport_session:u64:1, ..zero!<stream::Inputs>() }).state;
+  let words = u32[13]:[0, 0x0100000b, 1, 0, 1, domain_codes::OPERATION_ACTIVATE as u32,
+                       0, 0, 1, 0, 1, 0, 0];
+  let started = for (i, s): (u32, stream::State) in u32:0..u32:48 {
+    let step = stream::tick(s, stream::Inputs {
+      management_valid:i < u32:13, management_word:words[i % u32:13],
+      management_last:i == u32:12, management_output_ready:true, ..zero!<stream::Inputs>() });
+    assert_eq(i >= u32:13 || step.output.management_ready, true);
+    step.state
+  }(bound);
+  assert_eq(started.core.control.data.lifecycle.phase, domain_codes::PHASE_READY);
+  started
+}
+
+// Three ordered rectangle requests. The second is shared work in all five histories.
+fn request(scenario: Scenario, id: u32) -> u32[14] {
+  let gate = id == u32:1 || (!scenario.peer && !scenario.ordered && id == u32:3);
+  let lo = (gate && id == u32:3) as u32;
+  let hi = if id == u32:1 { scenario.ordered as u32 } else { u32:1 };
+  let value = if gate { (id == u32:1 && scenario.peer) as u32 }
+              else if id == u32:2 { u32:5 } else { u32:7 };
+  let tag = if gate { u8:@@GATE@@ } else { u8:@@WORK@@ };
+  let kind = if id == u32:2 && scenario.consumed { u32:3 } else { u32:2 };
+  u32[14]:[1, 0x0200000c, 1, 0, 1, 0, 0, id, kind, 255, lo, hi,
+           framing::header(u32:0,tag,u8:1), value]
+}
+
+// Every application output beat is accepted. The source holds its current input beat until ready.
+fn exercise(initial: stream::State, scenario: Scenario) {
+  let (_, _, _) = for (cycle, progress): (u32, (stream::State, u32, u32)) in u32:0..HORIZON {
+    let (s, id, pos) = progress;
+    let words = request(scenario, id);
+    let valid = id <= u32:3;
+    let step = stream::tick(s, stream::Inputs {
+      management_output_ready:true, application_output_ready:true,
+      application_valid:valid, application_word:words[pos], application_last:pos == u32:13,
+      ..zero!<stream::Inputs>() });
+    let o = step.output;
+    let old = s.core.network;
+    let new = step.state.core.network;
+    let input = valid && o.application_ready;
+    // released registers copy the actual pre-edge take pulse on this transition.
+    let takes = new.actor_1.released[@@HOST1@@+:u1] ++ new.actor_0.released[@@HOST0@@+:u1];
+    let peer_take = new.actor_1.released[0+:u1];
+    let postponed = new.actor_1.postponed[@@HOST1@@+:u1];
+    let capture = old.ingress.pending == u2:0 && new.ingress.pending != u2:0;
+    assert_eq(step.state.fault || new.ingress.fault, false);
+    assert_eq(step.state.core.control.data.lifecycle.phase, domain_codes::PHASE_READY);
+    if old.ingress.pending != u2:0 {
+      assert_eq(new.ingress.pending, old.ingress.pending & !takes);
+      assert_eq(new.ingress.frame, old.ingress.frame);
+    } else { assert_eq(takes, u2:0); };
+    if !scenario.peer && !scenario.ordered && cycle >= HORIZON - u32:8 {
+      assert_eq(s, step.state);
+      assert_eq((input, postponed, new.ingress.pending), (false, true, u2:2));
+    } else { () };
+    trace_fmt!("EDGE {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
+      scenario.id, cycle, id, pos, input, capture, new.ingress.pending, takes, peer_take, postponed,
+      step.state.last_request, o.application_output_valid, o.application_output_word,
+      o.application_output_last, new.ingress.frame[32+:u32], old.ingress.frame[32+:u32],
+      step.state.application_rx.full);
+    (step.state, id + (input && pos == u32:13) as u32,
+     if input && pos == u32:13 { u32:0 } else { pos + input as u32 })
+  }((initial, u32:1, u32:0));
+}
+
+#[test]
+fn release_histories() {
+  let initial = activate();
+  let host = zero!<Scenario>();
+  let scenarios = [host,
+    Scenario { id:u32:1, consumed:true, ..host },
+    Scenario { id:u32:2, peer:true, ..host },
+    Scenario { id:u32:3, peer:true, consumed:true, ..host },
+    Scenario { id:u32:4, ordered:true, ..host }];
+  for (i, _): (u32, ()) in u32:0..u32:5 { exercise(initial, scenarios[i]) }(())
+}
