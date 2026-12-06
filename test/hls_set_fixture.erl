@@ -11,6 +11,7 @@
 
 %% Declaration order deliberately differs from Erlang term order.
 -type permission() :: write | audit | read.
+%% Both operands of the fold use this one permission codebook.
 -type flags() :: hls_set:set(permission()).
 -record(request, {a = hls_type:zero() :: flags(), b = hls_type:zero() :: flags()}).
 -record(cell, {both = hls_type:zero() :: flags(), left_only = hls_type:zero() :: flags(),
