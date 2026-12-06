@@ -228,6 +228,9 @@ resolve_type({hls_record_type, _, _} = Type, _Forms, _Stack) ->
     Type;
 resolve_type({type, L, boolean, []}, _Forms, _Stack) ->
     {remote_type, L, [{atom, L, hls_bool}, {atom, L, bool}, []]};
+resolve_type(Set = {remote_type, L, [M = {atom, _, hls_set}, F = {atom, _, set}, [_]]}, Forms, _) ->
+    {ok, {hls_type, hls_set, set, [Enum]}} = hls_atom_types:set_descriptor(Set, Forms),
+    {remote_type, L, [M, F, [{hls_enum_type, L, Enum}]]};
 resolve_type({remote_type, Line, [Module, Name, Args]}, Forms, Stack) ->
     Resolved = [resolve_type(A, Forms, Stack) || A <- Args],
     Collection = enum_collection(Module, Name),

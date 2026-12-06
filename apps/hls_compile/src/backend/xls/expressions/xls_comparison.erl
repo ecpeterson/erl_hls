@@ -14,6 +14,7 @@
     | unknown
     | {atom, atom()}
     | {enum, hls_type:descriptor()}
+    | {set, hls_type:descriptor()}
     | {tuple, [shape()]}
     | {array, shape()}
     | {ring, shape()}.
@@ -99,8 +100,13 @@ shape({remote_type, _, [{atom, _, hls_ring}, {atom, _, ring}, [Element, _]]}, Fo
     {ring, shape(Element, Forms)};
 shape(Type, Forms) ->
     case hls_atom_types:descriptor(Type, Forms) of
-        {ok, Descriptor} -> {enum, Descriptor};
-        none -> shape(Type)
+        {ok, Descriptor} ->
+            {enum, Descriptor};
+        none ->
+            case hls_atom_types:set_descriptor(Type, Forms) of
+                {ok, Set} -> {set, Set};
+                none -> shape(Type)
+            end
     end.
 
 %% Concrete provider declarations identify integer values without inspecting
@@ -274,6 +280,30 @@ expression(
     F =/= ring
 ->
     ring_call(Line, Target, F, Args, Env, Context);
+expression(
+    {call, Line, Target = {remote, _, {atom, _, hls_set}, {atom, _, Op}}, Args}, Env, Context
+) ->
+    {Values, After} = lists:mapfoldl(
+        fun(Arg, Before) ->
+            {Value, Type, Bound} = expression(Arg, Before, Context),
+            {{Value, Type}, Bound}
+        end,
+        Env,
+        Args
+    ),
+    case [T || {_, T = {set, _}} <- Values] of
+        [Type | _] ->
+            Typed = [expected(V, Type, Actual, Line) || {V, Actual} <- Values],
+            Result =
+                case Op of
+                    union -> Type;
+                    difference -> Type;
+                    _ -> other
+                end,
+            {{call, Line, Target, Typed}, Result, After};
+        [] ->
+            error({missing_xls_set_domain, Line, Op})
+    end;
 expression({call, Line, Target, Args}, Env, Context) ->
     Expected =
         case Target of
@@ -407,6 +437,7 @@ diagnostic_shape(Type) -> Type.
 %% must not accidentally become declaration-code ordering.
 -spec contains_enum(shape()) -> boolean().
 contains_enum({enum, _}) -> true;
+contains_enum({set, _}) -> true;
 contains_enum({tuple, Fields}) -> lists:any(fun contains_enum/1, Fields);
 contains_enum({array, Element}) -> contains_enum(Element);
 contains_enum({ring, Element}) -> contains_enum(Element);
@@ -424,6 +455,7 @@ comparison_expected(Value, Shape, Line) ->
 %% Carry only enum requirements into matching tuple literal positions.
 -spec literal_context(shape()) -> unknown | xls_literal_types:type() | {tuple, [term()]}.
 literal_context({enum, Descriptor}) -> {provider, Descriptor};
+literal_context({set, Descriptor}) -> {provider, Descriptor};
 literal_context({tuple, Fields}) -> {tuple, [literal_context(T) || T <- Fields]};
 literal_context(_) -> unknown.
 
@@ -437,7 +469,7 @@ enum_operator(Op, Line) ->
 
 %% An expected domain also reaches earlier atom bindings in literal typing.
 -spec expected(term(), shape(), shape(), erl_anno:location()) -> term().
-expected(Value, Type = {enum, Descriptor}, Actual, Line) ->
+expected(Value, Type = {Kind, Descriptor}, Actual, Line) when Kind =:= enum; Kind =:= set ->
     compatible(Type, Actual, Line),
     {xls_expected, Line, {provider, Descriptor}, Value};
 expected(Value, Expected, Actual, Line) ->
@@ -452,6 +484,16 @@ compatible({ring, Expected}, {ring, Actual}, Line) ->
     compatible(Expected, Actual, Line);
 compatible({array, Expected}, {array, Actual}, Line) ->
     compatible(Expected, Actual, Line);
+compatible({set, Type}, {set, Type}, _) ->
+    ok;
+compatible({set, _}, unknown, _) ->
+    ok;
+compatible(unknown, {set, _}, _) ->
+    ok;
+compatible({set, Type}, Actual, Line) ->
+    error({incompatible_xls_set, Line, Type, Actual});
+compatible(Expected, {set, Type}, Line) ->
+    error({incompatible_xls_set, Line, Expected, Type});
 compatible({enum, Type}, {enum, Type}, _) ->
     ok;
 compatible({enum, Type}, {atom, Atom}, Line) ->
@@ -476,6 +518,8 @@ compatible(_, _, _) ->
 -spec typed_pattern(term(), shape(), context()) -> term().
 typed_pattern({atom, Line, Atom}, {enum, Type}, _) ->
     xls_literal_types:encode_atom(Line, Atom, Type);
+typed_pattern(List, {set, Type}, _) when element(1, List) =:= nil; element(1, List) =:= cons ->
+    xls_literal_types:encode_set(List, Type);
 typed_pattern({match, Line, A, B}, Type, Context) ->
     {match, Line, typed_pattern(A, Type, Context), typed_pattern(B, Type, Context)};
 typed_pattern({record, Line, Name, Fields}, _, Context) ->
@@ -554,10 +598,10 @@ branches(Clauses, Types, Env, Context) ->
 -spec join_shape(shape(), shape()) -> shape().
 join_shape(Type, Type) ->
     Type;
-join_shape({enum, _} = Type, Other) ->
+join_shape({Kind, _} = Type, Other) when Kind =:= enum; Kind =:= set ->
     compatible(Type, Other, 0),
     Type;
-join_shape(Other, {enum, _} = Type) ->
+join_shape(Other, {Kind, _} = Type) when Kind =:= enum; Kind =:= set ->
     compatible(Type, Other, 0),
     Type;
 join_shape({array, A}, {array, B}) ->
