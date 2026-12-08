@@ -740,7 +740,7 @@ fn machine_step(
         } else {
           (machine.phase, machine.data, Directive::CONSUME, u1:0, hls_failure::NONE, u8:0, u64:0, zero!<axis::Frame>(), true)
         };
-      let invalid_repeat = (dispatchable && is_call(selected_frame.header.op) && directive == Directive::POSTPONE) || dispatchable && repeat_phase &&
+      let invalid_repeat = (dispatchable && is_call(selected_frame.header.op) && directive == Directive::POSTPONE && (next_phase != machine.phase || next_data != machine.data)) || dispatchable && repeat_phase &&
         (directive != Directive::CONSUME ||
          next_phase != machine.phase);
       let effective = dispatchable && !invalid_repeat;
@@ -780,7 +780,8 @@ fn machine_step(
       } else { candidate_slots };
       let failure = hls_failure::dispatch(invalid_input, invalid_repeat, false, effective, dispatch_failure);
       let failed = hls_failure::failed(failure);
-    let (reply_book, response, response_valid) = finish_reply(admitted_replies, selected_frame, call_error, reply_from, reply_frame, reply_allowed, failure);
+    let committed_replies = if directive == Directive::POSTPONE && failure == hls_failure::NONE { machine.replies } else { admitted_replies };
+    let (reply_book, response, response_valid) = finish_reply(committed_replies, selected_frame, call_error, reply_from, reply_frame, reply_allowed, failure);
     let contract_fault = failure == hls_failure::NONE && reply_book.failure == hls_failure::source_error(hls_failure::REPLY_CONTRACT);
     let failure = hls_failure::first(failure, if reply_book.failure != u32:0 { hls_failure::REPLY_CONTRACT } else { hls_failure::NONE });
     let failed = hls_failure::failed(failure);

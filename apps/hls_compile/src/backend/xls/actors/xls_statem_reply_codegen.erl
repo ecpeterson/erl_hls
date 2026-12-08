@@ -95,7 +95,8 @@ admit(Spec, Frame, Valid) ->
 -spec finish(map(), xls_dslx:value()) -> xls_dslx:value().
 finish(Spec, Frame) ->
     optional(Spec, [
-        "    let (reply_book, response, response_valid) = finish_reply(admitted_replies, ",
+        "    let committed_replies = if directive == Directive::POSTPONE && failure == hls_failure::NONE { machine.replies } else { admitted_replies };\n",
+        "    let (reply_book, response, response_valid) = finish_reply(committed_replies, ",
         Frame,
         ", call_error, reply_from, reply_frame, reply_allowed, failure);\n"
     ]).

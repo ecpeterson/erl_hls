@@ -29,18 +29,22 @@ fn control_tick(state: domain_controller::ClockState,
       hls_bits::frame_payload(domain_controller::bits_from_domaininput(input))))
 }
 
+// Point admission observes only this incarnation's addressed physical mailbox.
+pub fn point_room(s: State, actor: u32) -> bool { network::point_room(s.network, actor) }
+
 // Gate the complete static network at its ownership boundary. A fenced edge
 // certifies no later external transfer; it cannot revoke earlier accepted output.
-pub fn tick(s: State, io: Inputs) -> Tick {
+// An admitted ordinary framed point can use the receiver-owned mailbox.
+pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
   let old = s.control.data.lifecycle;
   let ready = old.phase == domain_codes::PHASE_READY && old.current != u64:0 && s.control.failure == u32:0 && !io.reset;
   let admitted = ready && io.incarnation == old.current;
   let reset_network = io.reset || old.phase == domain_codes::PHASE_ISOLATED || old.phase == domain_codes::PHASE_UNBOUND;
   let advance = old.phase == domain_codes::PHASE_INITIALIZING || old.phase == domain_codes::PHASE_READY || reset_network;
-  let net = network::tick(s.network, network::Inputs {
+  let net = network::tick_point(s.network, network::Inputs {
     reset: reset_network,
     @@NETWORK_INPUTS@@
-  });
+  }, point);
   let initialized = @@INITIALIZED@@;
   let setup_output = @@SETUP_OUTPUT@@;
   let selected_fault = domain_fault::first(@@FAULTS@@);
@@ -101,6 +105,8 @@ pub fn tick(s: State, io: Inputs) -> Tick {
     },
   }
 }
+
+pub fn tick(s: State, io: Inputs) -> Tick { tick_point(s, io, false) }
 
 // Sampled channels always transfer; private payload backpressure stays in Inputs.
 pub proc domain_clock {

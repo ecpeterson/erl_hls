@@ -69,6 +69,8 @@ def properties(xls: Path, fixture: Path, stage: Path) -> None:
     imports=[fixture/'network',fixture/'actors',fixture/'dslx',ROOT/'apps/hls_target/priv/xls/lib',compiler_resource(public, 'hls_compile', 'priv/xls/lib'),compiler_resource(public, 'hls_fabric', 'priv/xls/fabric')]
     converter=[xls/'ir_converter_main','--warnings_as_errors=false','--dslx_path='+':'.join(map(str,imports)),
                '--dslx_stdlib_path='+str(xls/'xls/dslx/stdlib')]
+    run([xls/'interpreter_main', '--compare=jit', *converter[1:],
+         ROOT/'apps/hls_fabric/test/protocol_point_mailbox.x'], stage, 'framed-point-mailbox')
     run([*converter,ROOT/'apps/hls_fabric/test/protocol_ingress_properties.x'],stage,'properties-convert',raw)
     results=[prove(args,stage,raw,'protocol_ingress_properties',name,name!='wrong_retirement')
              for name in ['retirement','admission','reset_cancels','malformed','wrong_retirement']]

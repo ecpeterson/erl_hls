@@ -72,6 +72,13 @@ module statem_reply_direct_tb;
     initial begin
         restart();
         // WAIT=3 RELEASE=4 READ=5 DUPLICATE=6 EXPLODE=7 REPORT=8.
+        // Postponing both reads leaves the two reply slots free. Release must pass both.
+        packet(5, 71, 1); packet(5, 72, 1);
+        packet(3, 73, 12);
+        repeat (450) @(negedge clk);
+        expect_reply(8, 73, 12); expect_reply(8, 71, 12); expect_reply(8, 72, 12);
+        packet(4, 255, 0); drained();
+        restart();
         expect_reply(1, 30, 16);
         packet(3, 10, 11); packet(3, 20, 22); packet(3, 30, 33);
         drained();

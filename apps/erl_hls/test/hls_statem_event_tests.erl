@@ -32,23 +32,22 @@ implicit_reply_interface_test() ->
     #{outputs := [out]} = hls_actor_interface:from_module(hls_statem_event_fixture),
     ok.
 
-%% Unsupported actions must fail during translation, before any hardware is produced.
--spec invalid_call_directive_test() -> ok.
-invalid_call_directive_test() ->
-    {ok, Forms} = hls_source:parse_file("apps/erl_hls/test/hls_statem_reply_fixture.erl"),
-    Changed = [case Form of
-        {function, L, waiting, 3, Clauses} ->
-            {function, L, waiting, 3, [postpone_call(C) || C <- Clauses]};
-        _ -> Form
-    end || Form <- Forms],
-    ?assertError({unsupported_hls_statem_call_directive, _},
-        xls_statem_lower:lower("invalid_call.erl", Changed, [waiting, draining])).
-
-%% Change just one caller conclusion; declarations and other callbacks remain realistic.
--spec postpone_call(erl_parse:abstract_clause()) -> erl_parse:abstract_clause().
-postpone_call({clause, L, [{tuple, _, [{atom, _, call}, _]}, {record, _, read, _}, _] = Head, Guards, _}) ->
-    {clause, L, Head, Guards, [{tuple, L, [{atom, L, waiting}, {var, L, 'Cell'}, {atom, L, postpone}]}]};
-postpone_call(Clause) -> Clause.
+%% Two postponed reads survive several phase entries without using either bounded caller handle.
+-spec postponed_calls_retry_in_order_test() -> ok.
+postponed_calls_retry_in_order_test() ->
+    {ok, Pid} = hls_statem:start_link(hls_statem_reply_fixture, [], [{mailbox_capacity, 4}, {outputs, #{reply => self()}}]),
+    try
+        First = gen_server:send_request(Pid, {read, 1}),
+        Second = gen_server:send_request(Pid, {read, 1}),
+        #{postponed := 2} = hls_statem:info(Pid),
+        ?assertEqual(timeout, gen_server:wait_response(First, 0)),
+        ?assertEqual(timeout, gen_server:wait_response(Second, 0)),
+        Held = gen_server:send_request(Pid, {wait, 12}),
+        ok = hls_statem:admit_cast(Pid, {release, 0}),
+        ?assertEqual({reply, {report, 12}}, gen_server:receive_response(Held, 1000)),
+        ?assertEqual({reply, {report, 12}}, gen_server:receive_response(First, 1000)),
+        ?assertEqual({reply, {report, 12}}, gen_server:receive_response(Second, 1000))
+    after hls_statem:stop(Pid) end.
 
 %% The shared action vocabulary rejects queues and undeclared names on both adapters.
 -spec bounded_action_vocabulary_test() -> ok.

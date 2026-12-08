@@ -36,7 +36,7 @@ Iteration uses OTP's [`{next_event, internal, Name}`](https://www.erlang.org/doc
 
 This invokes `draining(internal, drain, Data)`. Phase entry runs first, then the inserted event, then postponed retries and later input. An internal step creates no phase boundary unless it changes phase or returns `repeat_phase`. A reply precedes any resulting entry effects. The whole step waits if its reply cannot be accepted; callbacks without replies can still progress.
 
-Ordinary cast/call and named internal callbacks may append at most one reply followed by one event to a consuming conclusion. Call callbacks cannot postpone or contribute to a reduction; retaining `From` after consuming the request is the supported way to wait. Entry and reduction-completion callbacks retain their existing result forms. This is a bounded subset of OTP actions: one statically named pending event, with arguments in application data.
+Ordinary cast/call and named internal callbacks may append at most one reply followed by one event to a consuming conclusion. A call returning `{CurrentPhase, CurrentData, postpone}` keeps its mailbox position and original caller. It emits no reply or effects and consumes no reply slot. A phase boundary retries it in arrival order. Changing phase or data while postponing a call fails the actor. Alternatively, a consuming callback can save `From` for later completion. Entry and reduction-completion callbacks retain their existing result forms. This is a bounded subset of OTP actions: one statically named pending event, with arguments in application data.
 
 ## Capacity and failure
 

@@ -11,6 +11,7 @@ pub struct LocalInboxState {
   postponed: InboxMask,
   released: InboxMask,
   cursor: InboxCursor,
+  points: inbox_control::PointQueue<axis::FRAME_BITS,POINT_CAPACITY>,
   startup_consumed: bits[STARTUP_BITS],
 }
 
@@ -59,19 +60,33 @@ pub fn local_inbox_initialized(s: LocalInboxState, reset: bool) -> bool {
 
 // Pair-local age filtering precedes cross-sender choice. Keep the head pending
 // through entry stalls; consume only at commit, then release after last read.
-pub fn local_inbox_tick(s: LocalInboxState, io: LocalInboxInputs) -> LocalInboxTick {
+// An ordinary point consumes one slot until the receiver commits the request.
+pub fn local_point_room(s: LocalInboxState) -> bool {
+  HOST_MASK != InboxMask:0 && s.points.count as u32 < POINT_CAPACITY
+}
+
+// A raw rectangle holds its source slot through consume. An ordinary framed
+// point transfers to the receiver once, using its declared mailbox capacity.
+fn local_inbox_point_tick(s: LocalInboxState, io: LocalInboxInputs, point: bool) -> LocalInboxTick {
   if io.reset || !s.started {
     LocalInboxTick { state: local_inbox_initial(), output: zero!<LocalInboxOutputs>() }
   } else {
     let eligible = local_inbox_eligible(s, io.reset);
     let startup = startup_control::head(s.startup_consumed,
       (eligible >> CAPTURE_SLOTS) as bits[STARTUP_BITS], STARTUP_VALID);
-    let selected = ((inbox_selected(io) & inbox_available(io)) |
+    let external = inbox_selected(io) & inbox_available(io);
+    let point_ready = s.points.deferred < s.points.count;
+    let append = point && (external & HOST_MASK) != InboxMask:0 && local_point_room(s);
+    let host = if point_ready { HOST_MASK }
+      else if s.points.count == u8:0 && !point { external & HOST_MASK } else { InboxMask:0 };
+    let selected = ((external & !HOST_MASK) | host |
       ((startup as InboxMask) << CAPTURE_SLOTS)) & eligible;
     let pick = inbox_control::select(selected, s.cursor as u32);
     let offered = s.held == InboxMask:0 && pick.mask != InboxMask:0;
     let step = local_owner_tick(s.owner, LocalOwnerInputs {
-      received: offered, frame: inbox_frame(io, pick.index), output_ready: io.output_ready,
+      received: offered, frame: if point_ready && (pick.mask & HOST_MASK) != InboxMask:0 {
+        s.points.frames[s.points.deferred]
+      } else { inbox_frame(io, pick.index) }, output_ready: io.output_ready,
       @@COMPLETION_INPUTS@@
       ..zero!<LocalOwnerInputs>() });
     let accepted = offered && step.output.input_ready;
@@ -79,22 +94,33 @@ pub fn local_inbox_tick(s: LocalInboxState, io: LocalInboxInputs) -> LocalInboxT
     let dispatched = step.output.head_done && step.output.dispatched;
     let take = if dispatched && step.output.directive == u2:0 { reservation } else { InboxMask:0 };
     let postpone = if dispatched && step.output.directive == u2:1 { reservation } else { InboxMask:0 };
+    let point_take = point_ready && (take & HOST_MASK) != InboxMask:0;
+    let point_postpone = point_ready && (postpone & HOST_MASK) != InboxMask:0;
+    let external_take = if point_take { take & !HOST_MASK } else { take };
+    let external_postpone = if point_postpone { postpone & !HOST_MASK } else { postpone };
+    let points = inbox_control::point_step(s.points, append, inbox_frame(io, HOST_INDEX),
+      point_take, point_postpone, step.output.phase_boundary);
     LocalInboxTick {
       state: LocalInboxState {
         owner: step.state,
         held: if step.output.head_done { InboxMask:0 } else if accepted { reservation } else { s.held },
         // Source phase boundaries wake all postponed heads, including this one.
-        postponed: if step.output.phase_boundary { InboxMask:0 } else { s.postponed | postpone },
-        released: take,
+        postponed: if step.output.phase_boundary { InboxMask:0 } else { s.postponed | external_postpone },
+        released: external_take, points,
         startup_consumed: s.startup_consumed | ((take >> CAPTURE_SLOTS) as bits[STARTUP_BITS]),
         cursor: if accepted { (if pick.index + u32:1 == INBOX_SLOTS { u32:0 }
                               else { pick.index + u32:1 }) as InboxCursor } else { s.cursor },
         ..s
       },
-      output: LocalInboxOutputs { eligible, take, release: s.released,
+      output: LocalInboxOutputs { eligible, take: external_take | (if append { HOST_MASK } else { InboxMask:0 }),
+        release: s.released,
         accepted: if accepted { reservation } else { InboxMask:0 }, owner: step.output },
     }
   }
+}
+
+pub fn local_inbox_tick(s: LocalInboxState, io: LocalInboxInputs) -> LocalInboxTick {
+  local_inbox_point_tick(s, io, false)
 }
 
 // Complete evaluated entry snapshot. Use only with local_inbox_batch_tick from
@@ -116,8 +142,9 @@ pub fn local_inbox_batch(s: LocalInboxState, reset: bool) -> LocalInboxBatch {
 // Reuse the ordinary receiver transition, disabling its serial-effect drain.
 // output_ready instead accepts the entire old batch. Old occupancy still blocks
 // a new entry on this edge; neither action nor selected-head ownership changes.
-pub fn local_inbox_batch_tick(s: LocalInboxState, io: LocalInboxInputs) -> LocalInboxTick {
-  let step = local_inbox_tick(s, LocalInboxInputs { output_ready: false, ..io });
+// The framed wrapper marks only ordinary point packets eligible for local admission.
+pub fn local_inbox_batch_point_tick(s: LocalInboxState, io: LocalInboxInputs, point: bool) -> LocalInboxTick {
+  let step = local_inbox_point_tick(s, LocalInboxInputs { output_ready: false, ..io }, point);
   let accepted = local_inbox_batch(s, io.reset).valid && io.output_ready;
   let outbox = LocalOutbox { index: s.owner.outbox.count, ..s.owner.outbox };
   LocalInboxTick {
@@ -125,6 +152,10 @@ pub fn local_inbox_batch_tick(s: LocalInboxState, io: LocalInboxInputs) -> Local
       owner: LocalOwnerState { outbox, ..step.state.owner }, ..step.state
     } } else { step.state }, ..step
   }
+}
+
+pub fn local_inbox_batch_tick(s: LocalInboxState, io: LocalInboxInputs) -> LocalInboxTick {
+  local_inbox_batch_point_tick(s, io, false)
 }
 
 // Sampled clock channels must always be enabled, exactly as for local_owner_clock.

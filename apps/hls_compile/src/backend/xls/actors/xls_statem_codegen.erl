@@ -152,7 +152,7 @@ machine_step_function(
         "      let invalid_repeat = ",
         xls_statem_reply_codegen:optional(
             Spec,
-            "(dispatchable && is_call(selected_frame.header.op) && directive == Directive::POSTPONE) || "
+            "(dispatchable && is_call(selected_frame.header.op) && directive == Directive::POSTPONE && (next_phase != machine.phase || next_data != machine.data)) || "
         ),
         "dispatchable && repeat_phase &&\n",
         "        (directive != Directive::CONSUME ||\n",

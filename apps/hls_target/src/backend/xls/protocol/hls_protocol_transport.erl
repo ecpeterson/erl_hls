@@ -360,7 +360,7 @@ function_descriptors(Modules) ->
 -spec plan_receiver(non_neg_integer(), hls_logical_topology:actor(), build()) -> #receiver{}.
 plan_receiver(
     Index,
-    #{id := Id, module := Module},
+    #{id := Id, module := Module, mailbox_capacity := Capacity},
     #build{
         program = #program{
             bundle = #{topology := #{startup := Startup}, modules := Modules}, capture = Capture
@@ -382,7 +382,10 @@ plan_receiver(
         Incoming,
         Capture,
         Messages,
-        hls_protocol_control:addressed(Ingress, Index)
+        case hls_protocol_control:addressed(Ingress, Index) of
+            true -> Capacity;
+            false -> false
+        end
     ),
     Source = receiver_source(Owner, Module, Functions),
     Interface = hls_local_actor:descriptor(Source#{inbox => hls_protocol_inbox:descriptor(Layout)}),
