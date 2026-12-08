@@ -145,3 +145,17 @@ transformed_record_rejects_invalid_shapes_test() ->
             hls_variable_width_pack_fixture:pack(Message))
     end, [not_a_record, {}, {unknown, 0, [0, 0], 0, 0},
         {message, 0, [0, 0], 0}, {message, 0, [0, 0], 0, 0, extra}]).
+
+
+%% Exhaustive nine-bit mask values include the top bit and both parity classes.
+-spec bit_operations_test() -> ok.
+bit_operations_test() ->
+    Mask = hls_nums:uN(9),
+    ?assertEqual(511, hls_nums:all_ones(Mask)),
+    ?assertEqual(-1, hls_nums:all_ones(hls_nums:sN(65))),
+    lists:foreach(fun(X) ->
+        ?assertEqual(lists:sum([B || <<B:1>> <= <<X:9>>]) rem 2 =:= 1,
+                     hls_nums:xor_reduce(Mask, X))
+    end, lists:seq(-512, 1023)),
+    ?assert(hls_nums:xor_reduce(hls_nums:uN(65), (1 bsl 64))),
+    ?assertError(function_clause, hls_nums:xor_reduce(hls_nums:float32(), 1)).

@@ -5,9 +5,16 @@
 %% Compiler provider callbacks.
 -export([transpile/3, print_type/2, dslx_imports/1, dslx_codec/2]).
 
--doc "Lowers numeric type constructors and explicit fixed-width wrapping. Parameterized widths must be static.".
+-doc "Lowers numeric type constructors, modular conversion and fixed-width bit operations. Parameterized widths must be static.".
 -spec transpile(atom(), [xls_clause_lower:ir()], xls_clause_lower:clause_state()) ->
     xls_clause_lower:ir() | xls_clause_lower:clause_state().
+transpile(all_ones, [{phantom, type, Type = {hls_type, hls_nums, Name, _}}], _State) ->
+    _ = hls_nums:signedness(Name),
+    ["all_ones!<", xls_type:print_type(Type), ">()"];
+transpile(xor_reduce, [{phantom, type, Type = {hls_type, hls_nums, Name, _}}, Value], State) ->
+    _ = hls_nums:signedness(Name),
+    Unsigned = hls_nums:uN(hls_type:value_width(Type)),
+    ["xor_reduce(", wrap_expression(Unsigned, Value, State), ")"];
 transpile(wrap, [{phantom, type, Type = {hls_type, hls_nums, Name, _}}, Value], State) ->
     _ = hls_nums:signedness(Name),
     wrap_expression(Type, Value, State);
