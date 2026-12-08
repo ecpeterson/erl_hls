@@ -2,6 +2,9 @@
 // These are structural/state witnesses, not an ERTS, routed-RTL or device test.
 import domain_stream as stream;
 import domain;
+import network;
+import receiver_0 as receiver;
+import protocol_inbox as inbox;
 import domain_codes;
 import domain_frames as framing;
 
@@ -443,6 +446,39 @@ fn rectangle_cast(ready: stream::State, kind: u32) -> stream::State {
   };
   stream::State { application_rx: framing::Receive<PACKET_BITS> { full:true, packet,
     ..zero!<framing::Receive<PACKET_BITS>>() }, ..ready }
+}
+
+// Saturate the point mailbox at its declared capacity and offer a complete
+// framed cast. The busy receipt leaves the shared ingress and call book free.
+#[test]
+fn full_point_is_rejected_before_shared_ingress() {
+  let io = zero!<stream::Inputs>();
+  let attached = stream::tick(zero!<stream::State>(), stream::Inputs {
+    transport_reset:true, transport_session:u64:1, ..io }).state;
+  let ready = settle_management(management_packet<u32:13>(attached,
+    lifecycle_packet(domain_codes::OPERATION_ACTIVATE as u32,u64:0,u64:1,u64:1)));
+  let net = ready.core.network;
+  let a = net.actor_0;
+  let points = a.points;
+  let full_actor = receiver::LocalInboxState { points: inbox::PointQueue {
+    count: u8:4, deferred: u8:4, ..points }, ..a };
+  let full = stream::State { core: domain::State { network: network::State {
+    actor_0: full_actor, ..net }, ..ready.core }, ..ready };
+  assert_eq(domain::point_room(full.core, u32:0), false);
+  let words = u8:@@APPLY_WORDS@@;
+  let packet = framing::Packet<PACKET_BITS> {
+    route:u32:1, header:framing::header(u32:0,u8:2,u8:9+words),
+    payload:(u64:1 as bits[PACKET_BITS]) | (u64:1 as bits[PACKET_BITS] << u32:64) |
+      (u32:42 as bits[PACKET_BITS] << u32:160) | (u32:255 as bits[PACKET_BITS] << u32:224) |
+      (framing::header(u32:0,u8:@@APPLY_TAG@@,words) as bits[PACKET_BITS] << u32:256)
+  };
+  let attempted = stream::State { application_rx: framing::Receive<PACKET_BITS> {
+    full:true, packet, ..zero!<framing::Receive<PACKET_BITS>>() }, ..full };
+  let result = stream::tick(attempted, io).state;
+  assert_eq(result.application_tx_valid && !result.application_rx.full, true);
+  assert_eq((result.application_tx.payload >> u32:224) as u32, u32:3);
+  assert_eq(result.core.network.ingress.pending, full.core.network.ingress.pending);
+  assert_eq(result.calls, ready.calls);
 }
 
 // Both modes deliver the same cast. Only the consumption receipt waits for take.

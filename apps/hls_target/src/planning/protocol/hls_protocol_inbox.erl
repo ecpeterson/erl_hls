@@ -61,7 +61,13 @@
     mask_bits := pos_integer(),
     cursor_bits := pos_integer(),
     additional_state_bits := non_neg_integer(),
-    host := #{slots := 0 | 1, offset := non_neg_integer(), retirement := source_consume},
+    host := #{
+        slots := 0 | 1,
+        offset := non_neg_integer(),
+        retirement := source_consume,
+        point_capacity := non_neg_integer(),
+        point_storage_bits := non_neg_integer()
+    },
     startup := #{
         count := non_neg_integer(),
         offset := non_neg_integer(),
@@ -140,9 +146,18 @@ pair({Source, Destination}, Channels) ->
     [hls_protocol_fabric:link()],
     hls_protocol_capture:plan(),
     [tuple()],
-    boolean()
+    boolean() | 1..255
 ) -> layout().
-plan(Artifact = #{program := Program}, Links, Capture = #{channels := Channels}, Messages, Host) ->
+plan(
+    Artifact = #{program := Program}, Links, Capture = #{channels := Channels}, Messages, HostDepth
+) ->
+    Capacity =
+        case HostDepth of
+            false -> 0;
+            true -> 1;
+            D when D > 0, D =< 255 -> D
+        end,
+    Host = Capacity > 0,
     #{message_names := Names, frame_layout := FrameLayout} = xls_actor_program:spec(Program),
     FrameLayout = maps:get(frame_layout, Capture, FrameLayout),
     FrameBits = hls_frame_layout:frame_bits(FrameLayout),
@@ -214,7 +229,11 @@ plan(Artifact = #{program := Program}, Links, Capture = #{channels := Channels},
             cursor_bits => Cursor,
             additional_state_bits => 3 * N + Cursor + 1 + StartupCount,
             host => #{
-                slots => HostCount, offset => Count + StartupCount, retirement => source_consume
+                slots => HostCount,
+                offset => Count + StartupCount,
+                retirement => source_consume,
+                point_capacity => Capacity,
+                point_storage_bits => Capacity * FrameBits
             },
             startup => #{
                 count => StartupCount,

@@ -227,7 +227,10 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   // A reset or fenced core may report ready to discard stale input. Only live
   // network readiness certifies that the last selected inbox committed take.
   let fenced = consumed_receipt && !observation.domain_admission;
-  let reject = stale || fenced || malformed || occupied || exhausted;
+  // A full point mailbox returns busy before acquiring the shared ingress. A
+  // later request for a disjoint site can still supply the needed peer event.
+  let full = !rectangle && observation.app_ingress_ready && !domain::point_room(s.core, actor);
+  let reject = stale || fenced || malformed || occupied || full || exhausted;
   let ingress = application_session && s.application_rx.full && (reject || observation.app_ingress_ready);
   // An unobserved successor may hold an effect, but cannot monopolize stale-request rejection.
   let output_enabled = !SUPERVISED || (parent_admission && s.watched == current && !receipt.valid);
@@ -237,11 +240,11 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let input_turn = grant == OUTPUT_COUNT;
   let offer = granted && input_turn;
   // Commit the actor/link network once, with exactly one selected external transfer.
-  let core = domain::tick(s.core,domain::Inputs {
+  let core = domain::tick_point(s.core,domain::Inputs {
     ingress_valid: offer && !reject && !s.awaiting_consumption,
     @@OUTPUT_READY@@
     ..control
-  });
+  }, !rectangle);
   let selected = output(grant,core.output);
   let output_take = granted && !input_turn && selected.valid;
   let reply_index = selected.base + selected.frame.header.txid as u32;
@@ -253,7 +256,7 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let launch = input_grant && consumed_receipt && !reject && !s.awaiting_consumption;
   let input_take = input_grant && !launch;
   let new_sequence = s.sequence + (input_take || output_emit) as u32;
-  let disposition = if stale || fenced { u32:1 } else if malformed { u32:2 } else if occupied { u32:3 } else if exhausted { u32:4 } else { u32:0 };
+  let disposition = if stale || fenced { u32:1 } else if malformed { u32:2 } else if occupied || full { u32:3 } else if exhausted { u32:4 } else { u32:0 };
   let accepted_calls = if input_take && !reject && selection.call {
     update(live_calls,selection.slot,Call {valid:true,abandoned:false,request})
   } else { live_calls };

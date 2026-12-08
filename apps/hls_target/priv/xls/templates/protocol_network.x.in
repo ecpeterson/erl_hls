@@ -16,8 +16,14 @@ pub struct Tick {
   output: Outputs
 }
 
+// Only the addressed receiver can supply admission credit for a framed point.
+pub fn point_room(s: State, actor: u32) -> bool {
+  match actor { @@POINT_ROOM@@ _ => false }
+}
+
 // Preview observes old state; the final transport call applies retirement.
-pub fn tick(s: State, io: Inputs) -> Tick {
+// Framed point requests may enter the addressed receiver's bounded mailbox.
+pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
   // Observe startup, held host commands and actor offers before any transition.
   let startup_done = @@STARTUP_DONE@@;
   @@INGRESS_OBSERVE@@
@@ -53,5 +59,7 @@ pub fn tick(s: State, io: Inputs) -> Tick {
     }
   }
 }
+
+pub fn tick(s: State, io: Inputs) -> Tick { tick_point(s, io, false) }
 
 @@CLOCK@@

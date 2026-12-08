@@ -64,7 +64,7 @@ def stream_checks(xls: Path, bundle: Path, stage: Path) -> Path:
     run(['erl', '+S', '2:2', '-noshell', '-eval', expression, '-extra',
          interface, template, source], stage, 'prepare', env=erlang_environment('test'))
     imports = [bundle / directory for directory in [
-        'domain', 'actors', 'network', 'dslx', 'support/fabric/xls/lib',
+        'domain', 'actors', 'network', 'dslx', 'support/target/xls/lib',
         'support/fabric/xls/fabric', 'support/compiler/xls/lib', 'support/compiler/xls/fabric',
     ]]
     run([xls / 'interpreter_main', '--evaluator=dslx-interpreter', '--compare=none',

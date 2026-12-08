@@ -288,7 +288,7 @@ receiver_wiring(Index, Inbox = #{host := Host}, Links) ->
     #{index => Index, links => Bindings, host_slot => host_slot(Host)}.
 
 %% No host slot means this receiver contributes zero to the full-topology retirement mask.
--spec host_slot(#{slots := 0 | 1, offset := non_neg_integer(), retirement := source_consume}) ->
+-spec host_slot(#{slots := 0 | 1, offset := non_neg_integer(), atom() => term()}) ->
     none | non_neg_integer().
 host_slot(#{slots := 0}) -> none;
 host_slot(#{slots := 1, offset := Offset}) -> Offset.
@@ -449,6 +449,10 @@ render(
         {<<"@@INPUTS@@">>, structure("Inputs", Inputs)},
         {<<"@@OUTPUTS@@">>, structure("Outputs", Outputs)},
         {<<"@@STATE_FIELDS@@">>, state_fields(Actors, Arithmetic, Host, Explicit)},
+        {<<"@@POINT_ROOM@@">>, [
+            ["u32:", n(I), " => ", actor(I), "::local_point_room(s.", actor(I), "),\n"]
+         || #{index := I, host_slot := Slot} <- Receivers, Slot =/= none
+        ]},
         {<<"@@STARTUP_DONE@@">>,
             lists:join(" && ", [
                 [actor(I), "::local_inbox_startup_done(s.", actor(I), ", io.reset)"]
@@ -490,7 +494,7 @@ imports(Actors, Arithmetic, Inspect, Explicit, Host) ->
 state_fields(Actors, Arithmetic, Host, Explicit) ->
     [
         [[actor(I), ": ", actor(I), "::LocalInboxState,\n"] || I <- Actors],
-        optional(Host, "ingress: ingress::State,\n"),
+        optional(Host, "ingress: ingress::State, ingress_point: bool,\n"),
         optional(Explicit, "activation: activation::State,\n"),
         xls_protocol_arithmetic:state(Arithmetic)
     ].
@@ -583,7 +587,11 @@ retire(Links) ->
 updates(Actors, Arithmetic, Host, Explicit) ->
     [
         [[actor(I), ": step_", n(I), ".state,\n"] || I <- Actors],
-        optional(Host, "ingress: ingress_step,\n"),
+        optional(
+            Host,
+            "ingress: ingress_step, ingress_point: !io.reset && "
+            "(if ingress_offer.ready && io.ingress_valid { point } else { s.ingress_point }),\n"
+        ),
         optional(Explicit, "activation: activation_step.state,\n"),
         xls_protocol_arithmetic:updates(Arithmetic)
     ].
@@ -808,7 +816,7 @@ receiver(#{index := I, links := Links, host_slot := Host, completion := Completi
         n(I),
         " = ",
         actor(I),
-        "::local_inbox_batch_tick(s.",
+        "::local_inbox_batch_point_tick(s.",
         actor(I),
         ", ",
         actor(I),
@@ -824,7 +832,12 @@ receiver(#{index := I, links := Links, host_slot := Host, completion := Completi
             [link_name(K), "_", Field, ": preview.", link_name(K), "_", Field, ",\n"]
          || #{index := K} <- Links, Field <- ["selected", "available", "payloads"]
         ],
-        "});\n"
+        "}, ",
+        case Host of
+            none -> "false";
+            _ -> "s.ingress_point"
+        end,
+        ");\n"
     ].
 
 %% Host retirement is a source disposition, never a reservation or publication acknowledgement.
