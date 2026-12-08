@@ -837,12 +837,13 @@ normalize_cast_result(Clause = {clause, _, Patterns, _, _}, Phase, Names, HasCal
         )
     end).
 
-%% A call is consumed once; replay would need to preserve its previously allocated handle.
+%% A postponed call retains the mailbox entry; reply ownership commits only on consumption.
 -spec validate_call_directive([term()], term()) -> ok.
 validate_call_directive([_, _, _, _], {tuple, _, [_, _, Directive | _]}) ->
     case Directive of
         {atom, _, consume} -> ok;
         {atom, _, fail} -> ok;
+        {atom, _, postpone} -> ok;
         _ -> error({unsupported_hls_statem_call_directive, Directive})
     end;
 validate_call_directive(_Patterns, _Result) ->

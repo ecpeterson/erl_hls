@@ -45,7 +45,8 @@ Retained calls opt in with `-hls_pending_calls(N)`, `-hls_reply_port(Port)` and
 `-hls_replies(...)`. `Phase({call, From}, Request, Data)` consumes the request
 and may save `From` in typed state. Any ordinary or named internal callback
 can complete it with `[{reply, From, Reply}]`, optionally followed by one
-`next_event` action. Calls cannot postpone or contribute to a reduction.
+`next_event` action. A call may postpone with its current phase and data. Its request stays in the
+mailbox and acquires a reply handle only when the callback commits.
 Caller timeout abandons interest without freeing the retained slot. See
 `docs/retained-replies.md` for capacity, ordering and failure semantics.
 
@@ -170,8 +171,8 @@ The CPU controller delegates mailbox selection, reduction/gather accumulation an
 -type reply_action() :: {reply, hls_gs:from(), term()}.
 -doc "At most one reply, followed by at most one named internal event.".
 -type step_actions() :: [reply_action() | next_event_action()].
--doc "A call consumes its input; a saved From may be completed by a later callback.".
--type call_result(DataType) :: internal_result(DataType).
+-doc "A postponed call keeps its mailbox position and commits no state or caller handle.".
+-type call_result(DataType) :: internal_result(DataType) | {phase(), DataType, postpone}.
 -doc "A cast conclusion, optionally scheduling one internal step after phase entry.".
 -type cast_result(PhaseType, DataType) ::
     {
@@ -626,20 +627,27 @@ process_message(
     {Result, Continue, Reply} = event_result(RawResult, Runtime#runtime.continuation_names),
     {NextPhase, NextData, Directive, Repeat} =
         state_result(Result, Phase, Data),
+    %% A retry must acquire the same original caller afresh. A tentative From cannot escape.
+    CommittedBook =
+        case {IsCall, Directive} of
+            {true, postpone} when NextPhase =:= Phase, NextData =:= Data ->
+                Runtime#runtime.reply_book;
+            {true, postpone} ->
+                error(hls_statem_postponed_call_changed_state);
+            {true, Invalid} when Invalid =/= consume, Invalid =/= fail ->
+                error({unsupported_hls_statem_call_directive, Invalid});
+            _ ->
+                Book
+        end,
     NextRuntime = Runtime#runtime{
         phase = NextPhase,
         data = NextData,
         continuation = Continue,
-        reply_book = Book
+        reply_book = CommittedBook
     },
     BoundaryStatus = collection_boundary_status(
         Directive, Repeat, Phase, NextPhase, Runtime
     ),
-    ok =
-        case IsCall andalso Directive =/= consume andalso Directive =/= fail of
-            true -> error({unsupported_hls_statem_call_directive, Directive});
-            false -> ok
-        end,
     Replied =
         case BoundaryStatus =:= ok andalso Directive =/= fail of
             true -> complete_reply(Reply, NextRuntime);

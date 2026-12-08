@@ -39,6 +39,8 @@ waiting({call, From}, #wait{value = Value}, Cell = #cell{count = Count}) ->
     {waiting, Cell#cell{count = Count + 1,
         handles = hls_lists:set(Count + 1, Cell#cell.handles, From),
         values = hls_lists:set(Count + 1, Cell#cell.values, Value)}, consume};
+waiting({call, _}, #read{unused = 1}, Cell = #cell{total = 0}) ->
+    {waiting, Cell, postpone};
 waiting({call, From}, #read{}, Cell) ->
     {waiting, Cell, consume, [{reply, From, #report{value = Cell#cell.total}}]};
 waiting(cast, #release{}, Cell = #cell{count = 0}) -> {waiting, Cell, consume};
