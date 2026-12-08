@@ -567,7 +567,7 @@ type_ast(Value) ->
 call_shape({atom, _, Name}, Args, Context) ->
     element(2, signature({Name, length(Args)}, Context));
 call_shape({remote, _, {atom, _, M}, {atom, _, F}}, [Type | _], _) when
-    (M =:= hls_nums andalso F =:= wrap);
+    (M =:= hls_nums andalso (F =:= wrap orelse F =:= all_ones));
     (M =:= hls_type andalso (F =:= as orelse F =:= zero));
     (M =:= hls_serial andalso (F =:= wrap orelse F =:= add orelse F =:= difference))
 ->
