@@ -29,6 +29,10 @@ All float codecs continue to accept integer inputs through the VM's binary64 con
 
 Fixed-size lists and vectors require exact lengths, and generated record packers require the declared record tag and arity. Numeric normalization does not permit deleting, adding, or padding fields or elements. Nested providers are checked individually, so one short element cannot be compensated by an oversized neighbor.
 
+## Fixed-width integer bit operations
+
+`hls_nums:all_ones(Type)` produces an all-ones value of the given integer type. For instance it returns 511 for `uN(9)` and −1 for `s8()`. `hls_nums:xor_reduce(Type, Value)` returns the parity of the low bits selected by the type's width. It accepts negative or oversized integers using the same low-bit convention as `wrap/2`. The compiler emits the DSLX all-ones and XOR reduction primitives.
+
 ## Logical values and wire padding
 
 `hls_nums:uN(N)` and `hls_nums:sN(N)` support every positive integer `N` and occupy exactly `N` bits. `hls_bool:bool()` uses ordinary `false`/`true` host values and occupies one bit. Signed widths include the sign bit: `sN(1)` has just `-1` and `0`. Packing checks the declared range, and signed integers use two’s complement. `hls_type:pack/2`, `pack_exact/2`, and generated record packers return bitstrings, which are binaries when their total width is byte-aligned.

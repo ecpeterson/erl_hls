@@ -26,7 +26,9 @@ Actor annotations construct these descriptors. hls_type dispatches their host co
     float64/0,
     float32/0,
     float16/0,
-    wrap/2
+    wrap/2,
+    all_ones/1,
+    xor_reduce/2
 ]).
 
 %% Integer domain query shared with compiler lowering.
@@ -101,6 +103,22 @@ input expression must already have sufficient width for its intended value.
 -spec wrap(hls_type:descriptor(), integer()) -> integer().
 wrap({hls_type, ?MODULE, Name, Args}, Value) ->
     hls_codec:wrap_integer(Value, value_width(Name, Args), signedness(Name)).
+
+-doc "Returns the integer represented by an all-ones bit pattern of the given signed or unsigned type.".
+-spec all_ones(hls_type:descriptor()) -> integer().
+all_ones(Type) -> wrap(Type, -1).
+
+-doc "Returns true when an odd number of the low Width bits of Value are set. Signed integers use two's complement.".
+-spec xor_reduce(hls_type:descriptor(), integer()) -> boolean().
+xor_reduce(Type = {hls_type, ?MODULE, Name, _}, Value) ->
+    _ = signedness(Name),
+    Bits = Value band ((1 bsl hls_type:value_width(Type)) - 1),
+    parity(Bits, false).
+
+%% Clearing one set bit toggles the parity; the empty bit pattern contributes zero.
+-spec parity(non_neg_integer(), boolean()) -> boolean().
+parity(0, Odd) -> Odd;
+parity(Bits, Odd) -> parity(Bits band (Bits - 1), not Odd).
 
 -doc "Returns the signedness of an integer constructor; floating-point names are unsupported.".
 -spec signedness(u8 | u16 | u32 | u64 | uN | s8 | s16 | s32 | s64 | sN) -> unsigned | signed.
