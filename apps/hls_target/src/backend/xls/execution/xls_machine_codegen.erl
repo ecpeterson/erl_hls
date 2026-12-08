@@ -190,7 +190,8 @@ step(
         ),
         "    let invalid_repeat = ",
         xls_statem_reply_codegen:optional(
-            Spec, "(tag_ok && is_call(frame.header.op) && directive == Directive::POSTPONE) || "
+            Spec,
+            "(tag_ok && is_call(frame.header.op) && directive == Directive::POSTPONE && (next_phase != machine.phase || next_data != machine.data)) || "
         ),
         "tag_ok && repeat_phase &&\n",
         "      (directive != Directive::CONSUME ||\n",
