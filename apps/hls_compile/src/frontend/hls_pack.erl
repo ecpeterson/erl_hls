@@ -8,7 +8,7 @@ Erlang parse transform for typed actor records. Invoked by -compile({parse_trans
 % -define(debug(X), begin io:format("~w@~w: ~p~n", [?FUNCTION_NAME, ?LINE, X]), X end).
 -define(debug(X), X).
 
--doc "Generates tagged record codecs and expands typed zero defaults, including acyclic internal record fields.".
+-doc "Generates tagged record codecs and expands typed zero defaults and enum index expressions.".
 -spec parse_transform([hls_source:form()], [atom() | tuple()]) -> [hls_source:form()].
 parse_transform(Forms0, Options) ->
     Context = hls_source:from_forms(Forms0, Options),
@@ -33,7 +33,7 @@ parse_transform(Forms0, Options) ->
     SerializableStructNames = [StateName | PublicStructNames],
     NestedRecords = hls_records:declarations(Forms, SerializableStructNames),
     [hls_records:validate_defaults(R) || R <- NestedRecords],
-    RewrittenBodyForms = rewrite_record_defaults(BodyForms, Forms),
+    RewrittenBodyForms = [rewrite_form(Form, Forms) || Form <- BodyForms],
     ExportAttr =
         {attribute, element(2, ModuleAttr), export, [
             {pack, 1},
@@ -284,22 +284,35 @@ actor_interface_attributes(Forms, ModuleAttr) ->
             end
     end.
 
-%% Expand typed zeros without changing the source-level record type annotations.
--spec rewrite_record_defaults([tuple()], [hls_source:form()]) -> [tuple()].
-rewrite_record_defaults(Body, Resolved) ->
-    [rewrite_record_defaults_in_form(Form, Resolved) || Form <- Body].
-
-%% Unrelated ordinary Erlang records retain their explicit defaults.
--spec rewrite_record_defaults_in_form(tuple(), [hls_source:form()]) -> tuple().
-rewrite_record_defaults_in_form({attribute, Line, record, {Name, Fields}}, Resolved) ->
+%% Expand typed operations on BEAM while retaining ordinary source annotations.
+-spec rewrite_form(tuple(), [hls_source:form()]) -> tuple().
+rewrite_form({attribute, Line, record, {Name, Fields}}, Resolved) ->
     {attribute, _, record, {Name, Types}} = hls_records:find(Resolved, Name),
     {attribute, Line, record,
         {Name, [
             rewrite_record_field_default(Field, Type)
          || {Field, Type} <- lists:zip(Fields, Types)
         ]}};
-rewrite_record_defaults_in_form(Form, _Resolved) ->
+rewrite_form({function, Line, Name, Arity, Clauses}, Forms) ->
+    {function, Line, Name, Arity, enum_indices(Clauses, Forms)};
+rewrite_form(Form, _Resolved) ->
     Form.
+
+%% Local type names are erased by Erlang. Embed their resolved codebooks as literals.
+-spec enum_indices(term(), [hls_source:form()]) -> term().
+enum_indices(
+    {call, L, Target = {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [Type, Value]}, Forms
+) ->
+    Descriptor = hls_atom_types:index_type(Type, Forms),
+    {call, L, Target, [
+        erl_parse:abstract(Descriptor, erl_anno:location(L)), enum_indices(Value, Forms)
+    ]};
+enum_indices(Tuple, Forms) when is_tuple(Tuple) ->
+    list_to_tuple(enum_indices(tuple_to_list(Tuple), Forms));
+enum_indices(List, Forms) when is_list(List) ->
+    [enum_indices(Element, Forms) || Element <- List];
+enum_indices(Value, _) ->
+    Value.
 
 %% A nested descriptor restores each field's record tag only on the BEAM.
 -spec rewrite_record_field_default(tuple(), tuple()) -> tuple().

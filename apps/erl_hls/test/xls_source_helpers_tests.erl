@@ -485,6 +485,20 @@ incompatible_enum_order_test() ->
         ok
     end).
 
+%% A standalone helper lacks the actor's parse transform and cannot borrow its type names.
+-spec unexpanded_enum_index_test() -> ok.
+unexpanded_enum_index_test() ->
+    with_sources([
+        {"root.erl", [root("raw_enum:value(Value)"), "-type mode() :: idle | busy.\n"]},
+        {"raw_enum.erl", module(raw_enum, ["value/1"], [
+            "-spec value(hls_nums:u32()) -> hls_nums:u32().\n",
+            "value(_) -> hls_enum:index(mode, busy).\n"])}
+    ], fun(Directory) ->
+        ?assertError({unsupported_xls_source_helper, {raw_enum,value,1}, local_type_alias},
+                     prepare(Directory, [])),
+        ok
+    end).
+
 %% BEAM expands a default in a constructor, but never in a record pattern or update.
 -spec untransformed_constructor_marker_test() -> ok.
 untransformed_constructor_marker_test() ->

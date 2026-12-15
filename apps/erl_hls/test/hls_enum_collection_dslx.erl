@@ -15,16 +15,16 @@ write(Stage) ->
                           filename:basename(File) =:= <<"enum_collection_math.erl">>],
     Bytes = [xls_emitted:bytes(Artifact), probe(),
         "\n#[test]\nfn host_agreement() {\n",
-        [io_lib:format("  assert_eq(collection_probe(u8:~p), bits[13]:~p);\n", [In, Out])
+        [io_lib:format("  assert_eq(collection_probe(u8:~p), bits[16]:~p);\n", [In, Out])
          || {In, Out} <- Cases], "}\n",
         io_lib:format("#[test]\nfn unused_mode_code() {\n"
                       "  assert_eq(enum_collection_math::fault(u2:3).1, hls_failure::Code:~B);\n}\n",
                       [CaseCode])],
     ok = xls_emitted:write(xls_emitted:with_bytes(Artifact, Bytes), filename:join(Stage, "enum_collection.x")),
     file:write_file(filename:join(Stage, "enum_collection_tb.sv"), [
-        "module enum_collection_tb;\nreg [7:0] payload; wire [12:0] out;\n",
+        "module enum_collection_tb;\nreg [7:0] payload; wire [15:0] out;\n",
         "enum_collection dut(.payload(payload), .out(out));\ninitial begin\n",
-        [io_lib:format("payload=8'd~p; #1; if(out !== 13'd~p) $fatal(1, \"enum collection ~p: %h\", out);\n",
+        [io_lib:format("payload=8'd~p; #1; if(out !== 16'd~p) $fatal(1, \"enum collection ~p: %h\", out);\n",
             [In, Out, In]) || {In, Out} <- Cases],
         "$display(\"PASS: 36 enum collection RTL witnesses\"); $finish;\nend\nendmodule\n"]).
 
@@ -42,7 +42,7 @@ witness(A, B) ->
 -spec probe() -> string().
 probe() -> """
 
-pub fn collection_probe(payload: u8) -> bits[13] {
+pub fn collection_probe(payload: u8) -> bits[16] {
   let a = axis::pack(Tag::REQUEST as u8, hls_bits::frame_payload(payload[4+:u4]));
   let b = axis::pack(Tag::REQUEST as u8, hls_bits::frame_payload(payload[0+:u4]));
   let (_, first, _, _, f1) = dispatch(a, Phase::ACTIVE, initial_actor_state().data);

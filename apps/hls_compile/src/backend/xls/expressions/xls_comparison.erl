@@ -22,6 +22,7 @@
 -type bindings() :: #{atom() => shape()}.
 %% Declaration facts shared by all function bodies in one source module.
 -type context() :: #{
+    forms := [hls_source:form()],
     records := #{atom() => #{atom() => shape()}},
     signatures := #{{atom(), arity()} => {[shape()], shape()}}
 }.
@@ -34,6 +35,7 @@ prepare(Forms) -> prepare(Forms, []).
 -spec prepare([hls_source:form()], [{atom(), arity()}]) -> [hls_source:form()].
 prepare(Forms, Roots) ->
     Context = #{
+        forms => Forms,
         records => maps:from_list([
             {Name,
                 maps:from_list([
@@ -270,6 +272,18 @@ expression({record, Line, Base, Name, Fields}, Env, Context) ->
 expression({record_field, Line, Value, Name, Field = {atom, _, Slot}}, Env, Context) ->
     {Typed, _, After} = expression(Value, Env, Context),
     {{record_field, Line, Typed, Name, Field}, field(Name, Slot, Context), After};
+%% The declared input already has its compact unsigned code in XLS.
+expression(
+    {call, Line, {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [Type, Member]},
+    Env,
+    Context = #{forms := Forms}
+) ->
+    Descriptor = hls_atom_types:index_type(Type, Forms),
+    {Value, Actual, After} = expression(Member, Env, Context),
+    case Actual of
+        unknown -> error({missing_xls_enum_domain, Line});
+        _ -> {expected(Value, {enum, Descriptor}, Actual, Line), integer, After}
+    end;
 expression({call, Line, Target = {remote, _, {atom, _, M}, {atom, _, F}}, Args}, Env, Context) when
     (M =:= hls_vec orelse M =:= hls_lists), (F =:= nth orelse F =:= set)
 ->

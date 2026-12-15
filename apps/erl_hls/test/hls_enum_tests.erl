@@ -2,6 +2,14 @@
 -moduledoc false.
 -include_lib("eunit/include/eunit.hrl").
 
+%% The same atom can have different codes. An unexpanded alias has no runtime meaning.
+-spec index_test() -> ok.
+index_test() ->
+    ?assertEqual(0, hls_enum:index(hls_enum:enum([busy, idle, done]), busy)),
+    ?assertEqual(2, hls_enum:index(hls_enum:enum([none, actor, busy]), busy)),
+    ?assertError({invalid_hls_enum_value, busy, [idle]}, hls_enum:index(hls_enum:enum([idle]), busy)),
+    ?assertError({unexpanded_hls_enum, status}, hls_enum:index(status, busy)).
+
 %% Host values are atoms; only the retained descriptor fixes their wire codes.
 -spec codec_test() -> ok.
 codec_test() ->

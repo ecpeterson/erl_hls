@@ -6,7 +6,17 @@ aliases; it does not load providers or interpret general Erlang types. Source
 member order is retained as the codec order, including through nested unions.
 """.
 %% Source type resolution used by records and concrete helper signatures.
--export([resolve/2, descriptor/2]).
+-export([resolve/2, descriptor/2, index_type/2]).
+
+-doc "Resolves the literal local type name in an hls_enum:index/2 call using its defining module.".
+-spec index_type(erl_parse:abstract_expr(), [hls_source:form()]) -> hls_type:descriptor().
+index_type({atom, Line, Name}, Forms) ->
+    case descriptor({user_type, Line, Name, []}, Forms) of
+        {ok, Descriptor} -> Descriptor;
+        none -> error({invalid_hls_enum_type, Line, Name})
+    end;
+index_type(Expression, _) ->
+    error({expected_hls_enum_type_name, element(2, Expression)}).
 
 -doc "Replaces a finite atom union or local alias with a self-contained descriptor annotation; leaves other types unchanged.".
 -spec resolve(erl_parse:abstract_type(), [hls_source:form()]) -> term().
