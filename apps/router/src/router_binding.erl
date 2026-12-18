@@ -4,7 +4,7 @@ Local endpoint identities for a commissioned router. The commissioning process
 owns the table. Each site records the last revision that changed its PID.
 A lookup from an earlier revision may lose a member but cannot acquire one.
 """.
--export([open/3, withdraw/2, replace/3, lookup/2, check/2, root/1]).
+-export([open/3, withdraw/2, replace/3, lookup/2, members/1, check/2, root/1]).
 -export_type([binding/0]).
 
 -record(binding, {root :: pid(), sites :: ets:tid(), revision :: non_neg_integer()}).
@@ -111,6 +111,19 @@ lookup(#binding{sites = Table, revision = Version}, Site) ->
         [_] -> lost
     catch
         error:badarg -> lost
+    end.
+
+-doc "Inspect the latest roster in unspecified order. A dead endpoint retains its place until replacement.".
+-spec members(binding()) -> [{router:position(), pid()}].
+members(#binding{sites = Table, revision = Version}) ->
+    try
+        Items = ets:tab2list(Table),
+        case ets:lookup_element(Table, revision, 2) of
+            {Version, _} -> [{Site, Pid} || {Site, _, Pid} <- Items];
+            _ -> error(stale_binding)
+        end
+    catch
+        error:badarg -> error(retired)
     end.
 
 -doc "Reject a stale selection before forwarding. Disjoint selections remain valid across a replacement.".

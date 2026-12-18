@@ -4,7 +4,7 @@ Per-node completion of rectangle barriers. The router sends monitored OTP calls
 itself to preserve sender order. While a site postpones its reply the router can
 still forward traffic. Each parent receives one result for this subtree.
 """.
--export([point/3, start/3, reduce/4, receive_reply/2]).
+-export([point/4, start/4, reduce/4, receive_reply/2]).
 -export_type([call/0, pending/0]).
 
 -doc "A downstream process, its request and either an expected reply or a reduction label.".
@@ -22,9 +22,10 @@ still forward traffic. Each parent receives one result for this subtree.
 -define(TIMEOUT, 5000).
 
 -doc "Fence a direct sender with the same receipt and failure rules as a subtree.".
--spec point(pid(), term(), term()) -> ok | {error, term()}.
-point(Pid, Request, Expected) ->
-    case gen_server:receive_response(gen_server:send_request(Pid, Request), ?TIMEOUT) of
+-spec point(pid(), term(), term(), map()) -> ok | {error, term()}.
+point(Pid, Request, Expected, Options) ->
+    Timeout = maps:get(timeout, Options, ?TIMEOUT),
+    case gen_server:receive_response(gen_server:send_request(Pid, Request), Timeout) of
         {reply, Reply} -> result(Reply, Expected);
         {error, _} = Error -> Error;
         timeout -> {error, timeout}
@@ -37,22 +38,22 @@ result(Expected, Expected) -> ok;
 result(Other, _) -> {error, {unexpected_reply, Other}}.
 
 -doc "Issue the selected calls from the router and complete an empty selection immediately.".
--spec start(gen_server:from() | unobserved, [call()], pending()) -> pending().
-start(From, Calls, Pending) ->
+-spec start(gen_server:from() | unobserved, [call()], map(), pending()) -> pending().
+start(From, Calls, Options, Pending) ->
     Tagged = [{Pid, Request, {expect, Expected}} || {Pid, Request, Expected} <- Calls],
-    collect(Tagged, #join{from = From}, Pending).
+    collect(Tagged, #join{from = From}, Options, Pending).
 
 -doc "Issue each selected call once from its ordering router. Each child supplies one combined value.".
 -spec reduce(gen_server:from(), [call()], router:reduction(), pending()) -> pending().
 reduce(From, Calls, Reduction = #{identity := Identity}, Pending) ->
-    collect(Calls, #join{from = From, reduction = Reduction, value = Identity}, Pending).
+    collect(Calls, #join{from = From, reduction = Reduction, value = Identity}, Reduction, Pending).
 
 %% Empty selections supply the identity without starting a timer.
--spec collect([call()], #join{}, pending()) -> pending().
-collect([], Join = #join{from = From}, Pending) ->
+-spec collect([call()], #join{}, map(), pending()) -> pending().
+collect([], Join = #join{from = From}, _, Pending) ->
     complete(From, answer(Join)),
     Pending;
-collect(Calls, Join, Pending) ->
+collect(Calls, Join, Options, Pending) ->
     Requests = lists:foldl(
         fun({Pid, Request, Label}, Acc) ->
             gen_server:send_request(Pid, Request, Label, Acc)
@@ -60,7 +61,11 @@ collect(Calls, Join, Pending) ->
         Join#join.requests,
         Calls
     ),
-    Timer = erlang:start_timer(?TIMEOUT, self(), barrier),
+    Timer =
+        case Options of
+            #{timeout := infinity} -> make_ref();
+            _ -> erlang:start_timer(?TIMEOUT, self(), barrier)
+        end,
     Pending#{Timer => Join#join{requests = Requests}}.
 
 -doc "Complete after the last matching reply, or report the first failure and abandon outstanding reply aliases.".

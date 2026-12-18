@@ -2,6 +2,55 @@
 -moduledoc "Ordered native collectives with controlled replies, failures and replacements.".
 -include_lib("eunit/include/eunit.hrl").
 
+%% A single commissioned roster serves the named commands and bound reads.
+%% Starting both branches before waiting lets a control role release a worker.
+-spec named_role_test() -> ok.
+named_role_test() ->
+    Owner = self(),
+    [Left, Right, Control] = Pids = [spawn_link(fun() -> relay(Owner) end) || _ <- lists:seq(1, 3)],
+    Workers = #{{0,0} => Left, {4,0} => Right},
+    Roles = #{workers => {native, Workers}, control => {native, #{{1,0} => Control}}},
+    {ok, Root} = router:start_link(0, 0, 4, 0, Roles),
+    try
+        {ok, Bank} = router:binding(workers),
+        {error, unbound} = router:binding(uncommissioned),
+        Left = router:lookup(workers, {0,0}),
+        Right = router:lookup(Bank, {4,0}),
+        undefined = router:lookup(Bank, {1,0}),
+        Workers = maps:from_list(router:members(Bank)),
+        ok = router:broadcast(all, workers, prepare),
+        ok = router:submit(span(0,1), workers, {write, 10}),
+        Check = #{request => sync, reply => ok, timeout => infinity},
+        Wait = router:barrier_request(all, workers, Check),
+        Start = router:barrier_request(all, control, Check),
+        {'$gen_cast', prepare} = next(Left),
+        {'$gen_cast', {write,10}} = next(Left),
+        {'$gen_cast', prepare} = next(Right),
+        Pending = call(Left, sync),
+        gen_server:reply(call(Right, sync), ok),
+        gen_server:reply(call(Control, sync), ok),
+        {reply, ok} = gen_server:receive_response(Start, 1000),
+        timeout = gen_server:wait_response(Wait, 0),
+        gen_server:reply(Pending, ok),
+        {reply, ok} = gen_server:receive_response(Wait, 1000),
+        Plan = #{request => count, identity => 0, timeout => infinity,
+                 project => fun(_, N) -> {ok,N} end, combine => fun erlang:'+'/2},
+        {ok,0} = router:reduce([], Bank, Plan),
+        Count = async(fun() -> router:reduce([all,span(4,4)], Bank, Plan) end),
+        gen_server:reply(call(Left, count), 1),
+        gen_server:reply(call(Right, count), 1),
+        {ok,2} = result(Count),
+        {ok, Ticket} = router:submit(all, Bank, {finish}),
+        [{'$gen_cast', {finish}} = next(Pid) || Pid <- [Left,Right]],
+        retire(Right),
+        ok = router:barrier(span(1,3), workers, Check),
+        ?assertMatch({error,_}, router:barrier(span(4,4), workers, Check)),
+        ?assertMatch({error,{uncertain,_}}, result(fence([Ticket])))
+    after
+        router:stop(Root),
+        [Pid ! stop || Pid <- Pids]
+    end.
+
 %% The issuer can pass its receipts to a different process. Overlap contributes
 %% once. A site between the rectangles can complete a separate fence meanwhile.
 -spec receipt_union_test() -> ok.
@@ -102,6 +151,10 @@ replacement_test() ->
         retire(Old),
         {error, {uncertain, _}} = result(Pending),
         {ok, Updated} = router:rebind(Bank, {0, 0}, New),
+        ?assertError({lost, {0, 0}}, router:lookup(Bank, {0, 0})),
+        ?assertError(stale_binding, router:members(Bank)),
+        Stable = router:lookup(Bank, {4, 0}),
+        New = router:lookup(Updated, {0, 0}),
         {error, {uncertain, _}} = result(fence([Before])),
         {error, {rejected, _}} = router:submit(all, Bank, {stale}),
         {ok, _} = router:submit(span(4, 4), Bank, {release}),
@@ -169,14 +222,16 @@ retired_owner_test() ->
         Issuer = spawn_link(fun() ->
             {ok, Bank} = router:bind(Root, #{{0, 0} => Site}),
             {ok, Receipt} = router:submit(all, Bank, {first}),
-            Owner ! {self(), Receipt},
+            Owner ! {self(), {Bank, Receipt}},
             receive
                 stop -> ok
             end
         end),
-        Work = next(Issuer),
+        {Retired, Work} = next(Issuer),
         {'$gen_cast', {first}} = next(Site),
         retire(Issuer),
+        ?assertError({lost, {0, 0}}, router:lookup(Retired, {0, 0})),
+        ?assertError(retired, router:members(Retired)),
         ?assertMatch({error, {uncertain, _}}, result(fence([Work])))
     end).
 
