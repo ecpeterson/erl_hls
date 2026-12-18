@@ -11,8 +11,8 @@ hardware input without constructing an invalid target-language enum.
 """.
 -behaviour(hls_type).
 
-%% Explicit descriptors for host codecs and retained layout metadata.
--export([enum/1]).
+%% Enum descriptors and explicit access to their wire codes.
+-export([enum/1, index/2]).
 %% hls_type provider callbacks.
 -export([width/2, zero/2, pack/3, unpack/3]).
 
@@ -44,14 +44,27 @@ zero(enum, [Members = [First | _]]) ->
     _ = enum(Members),
     First.
 
--doc "Packs a listed atom; unlisted atoms and nonatoms are rejected.".
--spec pack(atom(), enum, [[atom(), ...]]) -> bitstring().
-pack(Value, enum, [Members]) ->
-    Width = width(enum, [Members]),
+-doc """
+Returns a member's zero-based code in declaration order. In an actor using
+`hls_pack`, write `hls_enum:index(mode, Mode)` for a local type `mode()`.
+Host code can pass an enum descriptor directly. Unlisted atoms raise an error.
+XLS exposes the original bits, including unused codes on malformed input.
+""".
+-spec index(atom() | hls_type:descriptor(), atom()) -> non_neg_integer().
+index({hls_type, ?MODULE, enum, [Members]}, Value) ->
     case lists:keyfind(Value, 1, lists:zip(Members, lists:seq(0, length(Members) - 1))) of
-        {Value, Code} -> <<Code:Width>>;
+        {Value, Code} -> Code;
         false -> error({invalid_hls_enum_value, Value, Members})
-    end.
+    end;
+index(Name, _) ->
+    error({unexpanded_hls_enum, Name}).
+
+-doc "Packs a listed atom, rejecting unlisted atoms and nonatoms.".
+-spec pack(atom(), enum, [[atom(), ...]]) -> bitstring().
+pack(Value, enum, Args) ->
+    Width = width(enum, Args),
+    Code = index({hls_type, ?MODULE, enum, Args}, Value),
+    <<Code:Width>>.
 
 -doc "Decodes one atom and retains trailing bits; unused integer codes are rejected.".
 -spec unpack(bitstring(), enum, [[atom(), ...]]) -> {atom(), bitstring()}.

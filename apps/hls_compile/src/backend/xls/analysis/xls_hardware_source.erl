@@ -127,9 +127,13 @@ declarations([Key | Rest], Definitions, Seen) ->
 references(Term) ->
     [{record, N} || N <- hls_records:references(Term)] ++ aliases(Term).
 
-%% A remote type belongs to a provider, not to the local alias namespace.
+%% An explicit enum index can be the only reference to a local type.
 -spec aliases(term()) -> [declaration()].
-aliases({user_type, _, Name, Args}) -> [{type, {Name, length(Args)}} | aliases(Args)];
+aliases({call, _, {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [{atom, _, Name}, Member]}) ->
+    [{type, {Name, 0}} | aliases(Member)];
+aliases({user_type, _, Name, Args}) ->
+    [{type, {Name, length(Args)}} | aliases(Args)];
 aliases(Tuple) when is_tuple(Tuple) -> aliases(tuple_to_list(Tuple));
 aliases(List) when is_list(List) -> lists:append([aliases(X) || X <- List]);
-aliases(_) -> [].
+aliases(_) ->
+    [].

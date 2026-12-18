@@ -2,6 +2,39 @@
 -moduledoc false.
 -include_lib("eunit/include/eunit.hrl").
 
+%% Each observed mode selects the bit corresponding to its compact wire code.
+-spec mode_mask_test() -> ok.
+mode_mask_test() ->
+    M = hls_enum_collection_fixture,
+    {ok, active, Cell} = M:init([]),
+    [{active, {cell, _, _, Mask}, consume} = M:active(cast, {request, 1, Mode}, Cell)
+        || {Mode, Mask} <- [{idle, 1}, {busy, 2}, {done, 4}]],
+    ok.
+
+%% Explicit conversion also supplies the domain for a literal, even when only the call names it.
+-spec index_literal_test() -> ok.
+index_literal_test() ->
+    {Forms, _} = prepare("root(_) -> hls_enum:index(status, busy).",
+        ["-type status() :: busy | idle | done."]),
+    ?assertEqual([{<<"uN[2]">>, 0}], typed_literals(hls_source:find_function(Forms, root, 1))).
+
+%% The index operator cannot turn an arbitrary value or another codebook into a member.
+-spec index_domain_test() -> ok.
+index_domain_test() ->
+    ?assertException(error, {incompatible_xls_enum, _, _, _},
+        prepare("root(C) -> hls_enum:index(reversed, C#cell.phase).",
+            ["-type reversed() :: done | busy | idle."])),
+    ?assertException(error, {incompatible_xls_enum, _, _, _},
+        prepare("root(_) -> hls_enum:index(mode, 1).", [])),
+    ?assertException(error, {missing_xls_enum_domain, _},
+        prepare("root(C) -> hls_enum:index(mode, C).", [])),
+    ?assertException(error, {xls_literal_type, _, missing, _, _},
+        prepare("root(_) -> hls_enum:index(mode, missing).", [])),
+    ?assertException(error, {invalid_hls_enum_type, _, absent},
+        prepare("root(_) -> hls_enum:index(absent, idle).", [])),
+    ?assertException(error, {expected_hls_enum_type_name, _},
+        prepare("root(T) -> hls_enum:index(T, idle).", [])).
+
 %% The same atom can have different codes in different ordinary source unions.
 -spec contextual_codes_test() -> ok.
 contextual_codes_test() ->

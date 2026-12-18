@@ -489,6 +489,7 @@ contains_zero(_) ->
 %% A source alias is not a provider descriptor and must not leak into the actor's namespace.
 -spec local_alias(term()) -> boolean().
 local_alias({user_type, _, _, _}) -> true;
+local_alias({call, _, {remote, _, {atom, _, hls_enum}, {atom, _, index}}, _}) -> true;
 local_alias(Tuple) when is_tuple(Tuple) -> local_alias(tuple_to_list(Tuple));
 local_alias(List) when is_list(List) -> lists:any(fun local_alias/1, List);
 local_alias(_) -> false.

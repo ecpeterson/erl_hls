@@ -16,17 +16,20 @@
 -type fault() :: none | actor | busy.
 -record(sample, {mode = hls_type:zero() :: mode(), fault = hls_type:zero() :: fault()}).
 -record(cell, {samples = hls_type:zero() :: hls_vec:vector(#sample{}, 2),
-               modes = hls_type:zero() :: hls_vec:vector(mode(), 2)}).
+               modes = hls_type:zero() :: hls_vec:vector(mode(), 2),
+               seen = 0 :: hls_nums:uN(3)}).
 -record(request, {index = hls_type:zero() :: index(), mode = hls_type:zero() :: mode()}).
 -doc "Initializes two independent queue slots with declared zero values.".
 -spec init([]) -> {ok, active, #cell{}}.
 init([]) -> {ok, active, #cell{}}.
--doc "Updates an indexed enum and nested record through a source-module helper.".
+-doc "Updates a slot and records a bit per observed mode in declaration order.".
 -spec active(enter, hls_statem:phase(), #cell{}) -> hls_statem:enter_result(#cell{});
     (cast, #request{}, #cell{}) -> hls_statem:cast_result(active, #cell{}).
 active(enter, _, Cell) -> {Cell, []};
 active(cast, #request{index = Index, mode = Mode}, Cell) ->
+    Bit = hls_type:as(hls_nums:uN(3), 1) bsl hls_enum:index(mode, Mode),
     Modes = hls_vec:set(Index, Cell#cell.modes, Mode),
     Sample = hls_vec:nth(Index, Cell#cell.samples),
     Updated = Sample#sample{mode = hls_vec:nth(Index, Modes), fault = enum_collection_math:fault(Mode)},
-    {active, Cell#cell{modes = Modes, samples = hls_vec:set(Index, Cell#cell.samples, Updated)}, consume}.
+    {active, Cell#cell{modes = Modes, samples = hls_vec:set(Index, Cell#cell.samples, Updated),
+                       seen = Cell#cell.seen bor Bit}, consume}.
