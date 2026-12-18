@@ -337,7 +337,7 @@ emit_mode(
             )
         },
         state_bit_budget => 4 * (PacketWords + 2) * 32 + Slots * 34 + 512 + 65 +
-            512 + hls_domain_fence:storage(Stream, Words),
+            512 + hls_domain_fence:storage(Stream),
         supervision =>
             case Supervised of
                 true -> local;

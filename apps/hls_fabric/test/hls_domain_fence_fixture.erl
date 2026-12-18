@@ -2,7 +2,7 @@
 -moduledoc "A sparse checked target and an independent point recipient of the same call.".
 -behaviour(hls_statem).
 -compile({parse_transform, hls_pack}).
--export([init/1, idle/3, waiting/3, topology/0]).
+-export([init/1, idle/3, waiting/3, topology/0, wide/1]).
 -hls_data(cell).
 -hls_pending_calls(1).
 -hls_phases([idle, waiting]).
@@ -43,11 +43,23 @@ waiting(cast, #release{fault = Code}, Cell) ->
 -doc "Only the named pair should gain checked rectangle admission.".
 -spec topology() -> map().
 topology() ->
-    #{version => 1, actors => #{a => ?MODULE, b => ?MODULE, c => ?MODULE},
+    domain([a, b, c], [
+        {single, [release, status], [{actor, b, {at, [1, 0]}}]},
+        {pair, [release, status], [{actor, a, {at, [0, 0]}}, {actor, c, {at, [2, 0]}}]}
+    ]).
+
+-doc "Place a checked target on the chosen columns of a 257-actor domain.".
+-spec wide([0..256]) -> map().
+wide(Columns) ->
+    domain(lists:seq(0, 256), [
+        {workers, [release, status], [{actor, I, {at, [I, 0]}} || I <- Columns]}
+    ]).
+
+%% Every actor owns a reply stream, including sites outside the checked target.
+-spec domain([atom() | integer()], [tuple()]) -> map().
+domain(Ids, Targets) ->
+    #{version => 1, actors => maps:from_list([{Id, ?MODULE} || Id <- Ids]),
       families => #{}, route_relations => [], startup => [],
-      ingresses => [{commands, {rectangle, [3, 1]}, [
-          {single, [release, status], [{actor, b, {at, [1, 0]}}]},
-          {pair, [release, status], [{actor, a, {at, [0, 0]}}, {actor, c, {at, [2, 0]}}]}
-      ]}],
+      ingresses => [{commands, {rectangle, [length(Ids), 1]}, Targets}],
       externals => [{replies, out, [installed, refused]}],
-      routes => [{{Id, reply}, [{external, replies}]} || Id <- [a, b, c]]}.
+      routes => [{{Id, reply}, [{external, replies}]} || Id <- Ids]}.

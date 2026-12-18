@@ -41,6 +41,13 @@ pub fn open<N: u32>(members: bits[N], key: u8) -> State<N> {
     result: Result { key, ..zero!<Result>() } }
 }
 
+// Grant a terminal result once while draining all matching transfers. Failure
+// must be drawn from the owed ports and included among the transfers.
+pub fn progress<N: u32>(owed: bits[N], announced: bool, transfers: bits[N], failed: bool) -> (bits[N], bool) {
+  let remaining = owed & !transfers;
+  (remaining, !announced && or_reduce(owed) && (!or_reduce(remaining) || failed))
+}
+
 // Fold one cycle. Loss takes precedence over a simultaneous reply. A consumed
 // duplicate or mismatched key cannot stand in for a missing port.
 pub fn tick<N: u32>(s: State<N>, replies: Returns<N>, result_ready: bool) -> State<N> {
@@ -51,8 +58,7 @@ pub fn tick<N: u32>(s: State<N>, replies: Returns<N>, result_ready: bool) -> Sta
   }((bits[N]:0, bits[N]:0));
   let lost = s.owed & replies.lost;
   let failed = if or_reduce(lost) { lost } else { s.owed & refused };
-  let remaining = s.owed & !(arrived | lost);
-  let finish = !s.announced && or_reduce(s.owed) && (!or_reduce(remaining) || or_reduce(failed));
+  let (remaining, finish) = progress(s.owed, s.announced, arrived | lost, or_reduce(failed));
   let site = if or_reduce(failed) { ctz(failed) as u8 } else { u8:0 };
   let result = Result {
     key: s.result.key,

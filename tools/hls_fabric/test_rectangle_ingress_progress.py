@@ -64,7 +64,7 @@ def checked_calls(xls: Path, stage: Path) -> dict:
                   'hls_protocol_domain:write_stream(#{sources=>[{Source,[]}],'
                   'topology=>{hls_domain_fence_fixture,topology,[]},'
                   'actor_limit=>3,control=>rectangle},Output,'
-                  '#{rectangle_fence=>{pair,status,installed,refused}}),'
+                  '#{rectangle_fence=>{pair,status,installed,refused},fence_capacity=>2}),'
                   '#{actors:=#{a:=#{index:=0,schemas:=Schemas},c:=#{index:=2}}}='
                   'hls_domain_wire:load(filename:join(Output,"domain/interface.etf")),'
                   'Tags=maps:map(fun(_,#{selector:=I})->I end,Schemas),'
@@ -91,12 +91,14 @@ def check_responses(trace: Path, tags: dict) -> dict:
             actual.append((session, during, words))
             words = []
     assert not words
-    busy = {(1, 2), (1, 3), (1, 7), (1, 11), (2, 1)}
+    busy = {(1, 2), (1, 3), (1, 7), (1, 11), (1, 13), (2, 1)}
     # Session and triggering request map to (representative, caller, refusal).
     replies = {(1, 5): (0, 1, 0), (1, 8): (2, 6, 0), (1, 10): (0, 9, 0x1234),
-               (2, 3): (0, 3, 0), (2, 5): (0, 4, 0)}
+               (1, 15): (2, 12, 0), (2, 3): (0, 3, 0), (2, 5): (0, 4, 0),
+               (2, 8): (2, 7, 0xbeef), (2, 9): (0, 6, 0)}
     expected = []
-    for session, actors in [(1, [0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 0, 0]), (2, [0, 2, 0, 0, 2])]:
+    sessions = [[0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 2, 0, 0, 2, 0], [0, 2, 0, 0, 2, 0, 2, 2, 0]]
+    for session, actors in enumerate(sessions, 1):
         sequence = 0
         for request, actor in enumerate(actors, 1):
             key = (session, request)
@@ -112,7 +114,8 @@ def check_responses(trace: Path, tags: dict) -> dict:
                          (tag << 24) + len(payload), *payload]
                 expected.append((*key, reply))
     assert actual == expected, (actual, expected)
-    return {'requests': 18, 'replies': len(replies), 'busy': len(busy), 'sessions': 2}
+    return {'requests': sum(map(len, sessions)), 'replies': len(replies),
+            'busy': len(busy), 'sessions': len(sessions)}
 
 
 def returned(packets: list[tuple[int, list[int]]], sample: int) -> tuple[dict, list]:

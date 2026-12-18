@@ -28,19 +28,32 @@ pub struct Call { valid: bool, abandoned: bool, request: u32 }
 struct Command { valid: bool, call: bool, slot: u32, target: u2, x: u16, y: u16 }
 // One selected external source stream. Reply slots are local to that source actor.
 struct Output { valid: bool, actor: u32, port: u32, reply: bool, base: u32, count: u32, frame: axis::Frame }
-// One optional reduction owns the representative's ordinary call slot. Keep
-// the original negative frame so error payloads need no extra wire codec.
+// The decoder indexes domain actors. Store just one outstanding bit per
+// recipient of this target. Its local bit order also indexes the caller bases.
 const FENCE_ENABLED = @@FENCE_ENABLED@@;
 const FENCE_SIZE = u32:@@FENCE_SIZE@@;
-const FENCE_OK = u8:@@FENCE_OK@@;
-const FENCE_ERR = u8:@@FENCE_ERR@@;
+const FENCE_CAPACITY = u32:@@FENCE_CAPACITY@@;
+const FENCE_OK = u8:@@FENCE_SUCCESS@@;
+const FENCE_ERR = u8:@@FENCE_ERROR@@;
+const FENCE_WORDS = u8:@@FENCE_WORDS@@;
 const FENCE_TARGET = u2:@@FENCE_TARGET@@;
 const FENCE_PORT = u32:@@FENCE_PORT@@;
+const ACTORS = u32[FENCE_SIZE]:[@@FENCE_INDICES@@];
+const BASES = u32[FENCE_SIZE]:[@@FENCE_BASES@@];
+type DomainMask = bits[@@FENCE_ACTORS@@];
 type Members = bits[FENCE_SIZE];
+type Actor = bits[@@FENCE_ACTOR_BITS@@];
+type Slot = bits[@@FENCE_SLOT_BITS@@];
+type Key = bits[@@FENCE_KEY_BITS@@];
+type Diagnostic = bits[@@FENCE_BITS@@];
+
+// The arbiter grants one reply per edge. Only a refusal needs retained data.
+// Announced marks a lane whose first answer cannot be changed while draining.
 struct Check {
-  ports: hls_fence::State<FENCE_SIZE>,
-  representative: u32, slot: u32, failure: axis::Frame,
+  owed: Members, announced: bool, valid: bool, refused: bool,
+  key: Key, representative: Actor, slot: Slot, diagnostic: Diagnostic,
 }
+type Checks = Check[FENCE_CAPACITY];
 
 // Input admission, an ordinary reply and an aggregate reply occupy mutually
 // exclusive turns. Keep array updates local to the call ledger.
@@ -53,33 +66,66 @@ fn account(calls: Call[SLOT_COUNT], command: Command, admitted: bool, request: u
   } else { calls }
 }
 
-// An admitted check shares the local transaction number on every selected
-// actor. A point call cannot own the same number at the same time.
-fn conflict(live_calls: Call[SLOT_COUNT], members: Members, slot: u32) -> bool {
-  @@FENCE_CONFLICT@@
+// Project the ingress selection onto the target's physical return ports.
+fn membership(selection: DomainMask) -> Members {
+  for (i, mask): (u32, Members) in u32:0..FENCE_SIZE {
+    mask | ((selection[ACTORS[i]+:bool] as Members) << i)
+  }(Members:0)
 }
 
-// The output arbiter grants at most one port per edge. Drain that port
-// locally, even after reporting an early refusal to the representative.
-fn collect(check: Check, port: Output, take: bool, retire: bool) -> Check {
-  let refused = port.frame.header.op != FENCE_OK;
-  let replies = hls_fence::Returns<FENCE_SIZE> {
-    valid: (take as Members) << port.actor, lost: Members:0,
-    keys: update(zero!<u8[FENCE_SIZE]>(), port.actor, port.frame.header.txid),
-    reasons: update(zero!<u8[FENCE_SIZE]>(), port.actor, refused as u8),
-  };
-  let ports: hls_fence::State<FENCE_SIZE> = hls_fence::tick(check.ports, replies, retire);
-  let failure = if take && refused && !check.ports.announced { port.frame } else { check.failure };
-  Check { ports, failure, ..check }
+// A selected member cannot already owe a point reply for the same local key.
+fn conflict(calls: Call[SLOT_COUNT], members: Members, slot: u32) -> bool {
+  for (i, busy): (u32, bool) in u32:0..FENCE_SIZE {
+    busy || (members[i+:bool] && calls[BASES[i] + slot].valid)
+  }(false)
 }
 
-// Empty selections and successful checks share a zero-payload success tag.
-fn summary(check: Check) -> axis::Frame {
-  let result = check.ports.result;
-  if result.kind == hls_fence::ACCEPTED {
-    axis::Frame { header: axis::Header { op: FENCE_OK, txid: result.key, ..zero!<axis::Header>() },
-      ..zero!<axis::Frame>() }
-  } else { check.failure }
+// Disjoint lanes may share a key. Check the entire key before any narrowing.
+fn reserved(checks: Checks, members: Members, slot: u32) -> bool {
+  for (i, busy): (u32, bool) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    busy || (c.key as u32 == slot && or_reduce(c.owed & members))
+  }(false)
+}
+
+// Find a reusable lane and a pending answer independently. A pending answer
+// takes priority over every new input or transfer, so at most one can be valid.
+fn scan(checks: Checks) -> (u32, Check) {
+  for (i, acc): (u32, (u32, Check)) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    (if !c.valid && !or_reduce(c.owed) && acc.0 == FENCE_CAPACITY { i } else { acc.0 },
+     if c.valid { c } else { acc.1 })
+  }((FENCE_CAPACITY, zero!<Check>()))
+}
+
+// An empty selection succeeds immediately. Admission reserved a free lane.
+fn start_check(checks: Checks, free: u32, members: Members, actor: u32, slot: u32, key: u8) -> Checks {
+  let empty = !or_reduce(members);
+  update(checks, free, Check { owed: members, announced: empty, valid: empty,
+    representative: actor as Actor, slot: slot as Slot, key: key as Key, ..zero!<Check>() })
+}
+
+// One (member, key) belongs to at most one lane. Drain its obligation even
+// after publishing a refusal or losing the original transport session.
+fn collect(checks: Checks, port: Output, sender: Members, take: bool, retire: bool) -> Checks {
+  for (i, next): (u32, Checks) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    let arrived = if take && c.key as u8 == port.frame.header.txid { sender & c.owed } else { Members:0 };
+    let refused = or_reduce(arrived) && port.frame.header.op == FENCE_ERR;
+    let (owed, finish) = hls_fence::progress(c.owed, c.announced, arrived, refused);
+    update(next, i, Check { owed, announced: c.announced || finish, valid: (c.valid && !retire) || finish,
+      refused: if finish { refused } else { c.refused },
+      diagnostic: if finish && refused { port.frame.payload as Diagnostic } else { c.diagnostic }, ..c })
+  }(checks)
+}
+
+// Reconstruct the common source header from the retained call schema.
+fn summary(c: Check) -> axis::Frame {
+  axis::Frame {
+    header: axis::Header { op: if c.refused { FENCE_ERR } else { FENCE_OK }, txid: c.key as u8,
+      payload_words: if c.refused { FENCE_WORDS } else { u8:0 }, flags: u8:0 },
+    payload: if c.refused { c.diagnostic as bits[axis::PAYLOAD_BITS] } else { bits[axis::PAYLOAD_BITS]:0 },
+  }
 }
 
 // External pin ABI; application backpressure never owns management's parser or output.
@@ -259,14 +305,14 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let bounds = if rectangle {x0 ++ y0 ++ x1 ++ y1} else {selection.x ++ selection.y ++ selection.x ++ selection.y};
   let spatial = bounds ++ selection.target ++
     frame.header.payload_words ++ frame.header.txid ++ frame.header.flags ++ frame.header.op ++ frame.payload;
-  let check: Check = if current == s.incarnation { @@FENCE_READ@@ }
-              else { zero!<Check>() };
+  let checks: Checks = if current == s.incarnation { @@FENCE_READ@@ } else { zero!<Checks>() };
+  let (free, answer) = scan(checks);
   let decoded = rectangles::decode(spatial);
-  let members: Members = decoded.selected as Members;
+  let members = membership(decoded.selected as DomainMask);
   let invalid_check = checked && (!decoded.canonical || selection.target != FENCE_TARGET);
-  let occupied = selection.call && (live_calls[selection.slot].valid ||
-    if checked { !hls_fence::ready(check.ports) || conflict(live_calls, members, slot) }
-    else { check.ports.owed[actor+:bool] && slot == check.ports.result.key as u32 });
+  let occupied = selection.call && (live_calls[selection.slot].valid || reserved(checks, members, slot) ||
+    if checked && selection.call { free == FENCE_CAPACITY || conflict(live_calls, members, slot) }
+    else { false });
   let control: domain::Inputs = domain::Inputs {
     // A partition's crossing-fabric fault is independent of its host session.
     // Standalone domains have no external crossing fabric and bind this false.
@@ -311,8 +357,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let eligible: domain::Outputs = if output_enabled {observation} else {zero!<domain::Outputs>()};
   let (available, grant) = arbitrate(eligible, ingress, s.cursor);
   // An aggregate takes one output turn. Its admission already released RX.
-  let retire = check.ports.valid && output_enabled && app_space && connected && !exhausted;
-  let publish = retire && !live_calls[check.slot].abandoned;
+  let retire = answer.valid && output_enabled && app_space && connected && !exhausted;
+  let publish = retire && !live_calls[answer.slot as u32].abandoned;
   let granted = available && app_space && connected && !exhausted && !retire;
   let input_turn = grant == OUTPUT_COUNT;
   let offer = granted && input_turn;
@@ -321,8 +367,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let selected: Output = output(grant,core.output);
   let output_take = granted && !input_turn && selected.valid;
   let reply_index = selected.base + selected.frame.header.txid as u32;
-  let member = selected.reply && check.ports.owed[selected.actor+:bool] &&
-    selected.frame.header.txid == check.ports.result.key;
+  let sender = membership(DomainMask:1 << selected.actor);
+  let member = selected.reply && reserved(checks, sender, selected.frame.header.txid as u32);
   let valid_reply = if member {
     selected.port == FENCE_PORT && (selected.frame.header.op == FENCE_OK || selected.frame.header.op == FENCE_ERR)
   } else {
@@ -337,14 +383,13 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let new_sequence = s.sequence + (input_take || output_emit || publish) as u32;
   let disposition = if stale || fenced { u32:1 } else if malformed || invalid_check { u32:2 } else if occupied || full { u32:3 } else if exhausted { u32:4 } else { u32:0 };
   let calls = account(live_calls, selection, input_take && !reject, request,
-                      retire, check.slot, output_good && selected.reply && !member, reply_index);
-  let next_check: Check = if input_take && !reject && checked {
-    Check { ports: hls_fence::open(members, frame.header.txid),
-            representative: actor, slot: selection.slot, ..zero!<Check>() }
-  } else if FENCE_ENABLED { collect(check, selected, output_good && member, retire) } else { check };
+                      retire, answer.slot as u32, output_good && selected.reply && !member, reply_index);
+  let next_checks: Checks = if input_take && !reject && checked {
+    start_check(checks, free, members, actor, selection.slot, frame.header.txid)
+  } else { collect(checks, selected, sender, output_good && member, retire) };
   let application_tx: Packet = if publish {
-    response(s.session,new_sequence,current,check.representative,live_calls[check.slot].request,
-      u32:0,FENCE_PORT,summary(check),u8:3,u32:0)
+    response(s.session,new_sequence,current,answer.representative as u32,live_calls[answer.slot as u32].request,
+      u32:0,FENCE_PORT,summary(answer),u8:3,u32:0)
   } else if input_take {
     response(s.session,new_sequence,incarnation,actor,request,disposition,u32:0,zero!<axis::Frame>(),u8:2,app.header)
   } else if output_emit {

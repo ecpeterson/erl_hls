@@ -210,7 +210,9 @@ Enable one checked rectangle call with
 Use a source ingress target ID and three record tags. Every target member
 must accept the call and reply with either an empty success or a common
 error record. The application must retain failures across the covered work.
-The caller is responsible for progress while a check waits for replies.
+Set `fence_capacity` to reserve multiple outstanding checks (default one).
+Calls sharing an actor and transaction number conflict. Keep releases
+runnable while earlier checks wait for replies.
 """.
 -spec write_stream(
     hls_source_config:network() | file:filename(),

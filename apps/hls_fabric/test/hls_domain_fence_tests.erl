@@ -20,7 +20,7 @@ binding() ->
     try
         Opts = #{rectangle_fence => {pair, status, installed, refused}},
         #{} = hls_protocol_domain:write_stream(config(), Root, Opts),
-        #{actors := #{a := A, b := B, c := C}, fence := #{size := 3}} =
+        #{actors := #{a := A, b := B, c := C}, fence := #{size := 2, capacity := 1, error_bits := 16}} =
             hls_domain_wire:load(filename:join(Root, "domain/interface.etf")),
         [begin
             #{ingress := #{status := #{fence := {3, 1}}, release := #{rectangle := {3, 1}}}} = Actor,
@@ -43,6 +43,13 @@ validation_test() ->
     #{ingress := Ingress} = Descriptor = hls_protocol_transport:descriptor(Build),
     #{actors := Actors = #{c := C}} = Plan = hls_domain_stream:bind(Descriptor),
     ?assertEqual(Plan, hls_domain_fence:enable(#{}, Ingress, Plan)),
+    Pair = #{rectangle_fence => {pair, status, installed, refused}},
+    BoundPair = hls_domain_fence:enable(Pair#{fence_capacity => 2}, Ingress, Plan),
+    %% Each lane needs two members, three status bits, a one-bit key, two
+    %% two-bit indices and sixteen diagnostic bits regardless of frame width.
+    ?assertEqual(52, hls_domain_fence:storage(BoundPair)),
+    [?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
+        hls_domain_fence:enable(Pair#{fence_capacity => N}, Ingress, Plan)) || N <- [0, 3, 1.5]],
     Reject = fun(Decl, Bound) ->
         ?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
             hls_domain_fence:enable(#{rectangle_fence => Decl}, Ingress, Bound))
@@ -52,3 +59,21 @@ validation_test() ->
     Reject({pair, status, refused, installed}, Plan),
     Reject({pair, status, installed, refused},
         Plan#{actors := Actors#{c := C#{pending_calls := 2}}}).
+
+%% Keep both nine-bit address ranges. Only target membership changes the mask.
+-spec wide_target_test_() -> term().
+wide_target_test_() ->
+    {timeout, 120, fun() ->
+        ?assertEqual(80, storage([0, 256])),
+        ?assertEqual(590, storage(lists:seq(0, 256)))
+    end}.
+
+%% Inspect source storage before materializing any clocked network.
+-spec storage([0..256]) -> non_neg_integer().
+storage(Columns) ->
+    Config = (config())#{topology := {hls_domain_fence_fixture, wide, [Columns]}, actor_limit := 257},
+    Build = hls_protocol_transport:plan(Config),
+    #{ingress := Ingress} = Descriptor = hls_protocol_transport:descriptor(Build),
+    Options = #{rectangle_fence => {workers, status, installed, refused}, fence_capacity => 2},
+    Stream = hls_domain_fence:enable(Options, Ingress, hls_domain_stream:bind(Descriptor)),
+    hls_domain_fence:storage(Stream).
