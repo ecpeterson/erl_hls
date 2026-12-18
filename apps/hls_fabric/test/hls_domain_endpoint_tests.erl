@@ -4,15 +4,45 @@
 %% The endpoint, not its backend, sends effects and the following monitor termination signal.
 -spec effect_before_down_test() -> ok.
 effect_before_down_test() ->
-    {ok, Endpoint} = hls_domain_endpoint:start(self(), worker, 7, #{cast=>1,call=>1}),
+    {ok, Endpoint} = hls_domain_endpoint:start(self(), worker, 7, #{cast=>1,call=>1,recipients=>#{out=>self()}}),
     Monitor = monitor(process, Endpoint),
-    Endpoint ! {domain_effect,self(),self(),{effect,23}},
+    Endpoint ! {domain_effect,self(),out,{effect,23}},
     Endpoint ! {domain_retire,self(),source_failed},
     receive
         {'$gen_cast',{effect,23}} -> ok;
         {'DOWN',Monitor,process,Endpoint,Reason} -> error({retired_before_effect,Reason})
     after 1000 -> error(no_effect) end,
     receive {'DOWN',Monitor,process,Endpoint,source_failed} -> ok after 1000 -> error(no_retirement) end.
+
+%% An invalid binding leaves the whole deferred set available for a corrected request.
+-spec deferred_output_test() -> ok.
+deferred_output_test() ->
+    Ports = #{out => deferred, log => deferred, audit => self()},
+    Settings = #{call => 1, cast => 1, recipients => Ports},
+    {ok, P} = hls_domain_endpoint:start(self(), worker, 7, Settings),
+    try
+        Invalid = [#{}, #{out => self()}, #{out => self(), unknown => self()},
+                   #{out => self(), audit => self()}, maps:map(fun(_, _) -> self() end, Ports)],
+        [?assertEqual({error, invalid_outputs}, hls_statem:connect(P, Map)) || Map <- Invalid],
+        ?assertEqual({error, invalid_outputs}, gen_server:call(P, {connect, #{out => self(), log => bad}})),
+        ok = hls_statem:connect(P, #{out => self(), log => self()}),
+        ?assertEqual({error, already_connected}, hls_statem:connect(P, #{out => P, log => P})),
+        P ! {domain_effect, self(), out, {sample, 7}},
+        P ! {domain_effect, self(), audit, audit},
+        receive {'$gen_cast', {sample, 7}} -> ok after 1000 -> error(no_sample) end,
+        receive {'$gen_cast', audit} -> ok after 1000 -> error(no_audit) end
+    after gen_server:stop(P) end.
+
+%% The actor can still own a typed call whose tag happens to be connect.
+-spec ordinary_connect_call_test() -> ok.
+ordinary_connect_call_test() ->
+    {ok, P} = hls_domain_endpoint:start(self(), worker, 7, #{call => 1, cast => 1}),
+    try
+        Request = gen_server:send_request(P, {connect, 3}),
+        Ref = submitted(P, call),
+        P ! {domain_result, self(), Ref, {answer, 1}},
+        ?assertEqual({reply, {answer, 1}}, gen_server:receive_response(Request, 1000))
+    after gen_server:stop(P) end.
 
 %% Bounded pending observers reject before submission while the old request remains owned.
 -spec pending_limit_and_exact_reply_test() -> ok.

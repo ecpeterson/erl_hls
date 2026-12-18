@@ -284,11 +284,13 @@ start_server(Module, Arg, Options) ->
     {C, Outputs, Generation} = start_options([{mailbox_capacity, 1}, {outputs, #{}} | Options]),
     gen_server:start_link(?MODULE, {Module, Arg, C, Outputs, Generation, server}, []).
 
--doc "Connects deferred outputs and enters the initial phase.".
-%% TODO: Define topology ownership and reconnection after a supervised restart;
-%% a restarted deferred machine has no output map until it is connected again.
+-doc """
+Connect a deferred native actor and enter its initial phase. On a framed endpoint,
+bind exactly its deferred external output ports once, before the actor emits on them.
+A new endpoint needs a fresh binding. Static or already bound outputs cannot be replaced.
+""".
 -spec connect(pid(), #{output_port() := pid()}) ->
-    ok | {error, already_connected}.
+    ok | {error, already_connected | invalid_outputs | not_ready_or_stale}.
 connect(PID, Outputs) ->
     case valid_outputs(Outputs) of
         true -> gen_server:call(PID, {connect, Outputs});

@@ -18,9 +18,14 @@ calls and ignores new casts while delivering retained output. It never follows a
     token := reference() | none,
     mode := call | cast
 }.
+%% A deferred output acquires one recipient for this endpoint's lifetime.
+-type recipients() :: #{atom() => pid() | deferred}.
 %% Cast capacity is independent of the actor's declared retained-call capacity.
 -type limits() :: #{
-    cast := pos_integer(), call := non_neg_integer(), addresses => #{atom() => map()}
+    cast := pos_integer(),
+    call := non_neg_integer(),
+    addresses => #{atom() => map()},
+    recipients => recipients()
 }.
 -record(endpoint, {
     backend :: pid(),
@@ -29,6 +34,7 @@ calls and ignores new casts while delivering retained output. It never follows a
     incarnation :: hls_nums:u64(),
     retiring = false :: boolean(),
     limits :: limits(),
+    recipients = #{} :: recipients(),
     pending = #{} :: #{reference() => pending()},
     capacity_waiters = #{} :: hls_admission:waiters()
 }).
@@ -46,7 +52,8 @@ init({Backend, Actor, Incarnation, Limits}) ->
         monitor = monitor(process, Backend),
         actor = Actor,
         incarnation = Incarnation,
-        limits = Limits
+        limits = maps:remove(recipients, Limits),
+        recipients = maps:get(recipients, Limits, #{})
     }}.
 
 -doc "Submits typed calls/casts; transport admission is separate from eventual reply completion.".
@@ -73,6 +80,24 @@ handle_call({'$hls_rectangle_cast', Bounds, Message, Completion}, From, State) w
     Completion =:= admitted; Completion =:= consumed
 ->
     issue({rectangle, Bounds, Completion}, Message, From, none, State);
+%% Closing endpoints can drain existing effects but cannot acquire a new recipient.
+handle_call({connect, Outputs}, _, State = #endpoint{retiring = true}) when is_map(Outputs) ->
+    {reply, {error, not_ready_or_stale}, State};
+%% Bind every deferred output at once, preserving static recipients.
+handle_call({connect, Outputs}, _, State = #endpoint{recipients = Ports}) when is_map(Outputs) ->
+    Pending = [Port || Port := deferred <- Ports],
+    case Pending of
+        [] ->
+            {reply, {error, already_connected}, State};
+        _ ->
+            Complete =
+                length(Pending) =:= map_size(Outputs) andalso
+                    lists:all(fun(Port) -> is_pid(maps:get(Port, Outputs, undefined)) end, Pending),
+            case Complete of
+                true -> {reply, ok, State#endpoint{recipients = maps:merge(Ports, Outputs)}};
+                false -> {reply, {error, invalid_outputs}, State}
+            end
+    end;
 %% Ordinary calls complete only with a typed reply, never their ingress acknowledgement.
 handle_call(Message, From, State) ->
     issue(call, Message, From, none, State).
@@ -134,9 +159,14 @@ handle_info(
             {noreply, State}
     end;
 %% The actor endpoint supplies the signal-order boundary for effects and DOWN.
-handle_info({domain_effect, Backend, Recipient, Message}, State = #endpoint{backend = Backend}) ->
-    gen_server:cast(Recipient, Message),
-    {noreply, State};
+handle_info({domain_effect, Backend, Port, Message}, State = #endpoint{backend = Backend}) ->
+    case maps:get(Port, State#endpoint.recipients, deferred) of
+        deferred ->
+            {stop, {unbound_output, Port}, State};
+        Recipient ->
+            gen_server:cast(Recipient, Message),
+            {noreply, State}
+    end;
 %% Retirement cannot overtake results/effects already sent by this backend.
 handle_info({domain_retire, Backend, Reason}, State = #endpoint{backend = Backend}) ->
     {stop, Reason, State};

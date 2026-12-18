@@ -204,6 +204,17 @@ The native reference uses ordinary OTP supervision over actual source domains. G
 
 Attach `hls_domain_fabric` to two deployment-owned `hls_fabric` brokers and that interface, with external output recipients keyed by `{ActorId, Port}`. Configure the domain owner with `module => hls_domain_fabric`; its policies, incarnation counter, supervisor child and `hls_node` service declaration are otherwise the same as for `hls_domain_erts`. The generated interface fixes the routes; incompatible host overrides reject before route acquisition. The backend does not close brokers owned by its deployment.
 
+A recipient PID is fixed for the deployment. To choose a new observer for each endpoint, configure its external output as `deferred`. After resolving the endpoint, bind all its deferred ports in a single call.
+
+```erlang
+Options = #{recipients => #{{worker, out} => deferred, {worker, audit} => Logger}},
+{ok, Backend} = hls_domain_fabric:start_link(Transport, Interface, Options),
+%% Attach the owner, activate the domain and resolve the worker endpoint.
+ok = hls_statem:connect(Worker, #{out => self()}).
+```
+
+Complete the binding before allowing the actor to emit on those ports. It only configures host delivery. It cannot stall device execution. An effect reaching an unbound output fails the endpoint and backend, even during retirement. Use a fixed PID for startup effects. Unknown or partial bindings return `{error, invalid_outputs}` and leave the deferred ports available. A second binding returns `{error, already_connected}`. A closing endpoint rejects new bindings but drains earlier effects to the original PIDs before `DOWN`. A fresh endpoint requires its own binding, including after reattachment.
+
 Point requests select one actor. Rectangle casts select all matching members of their declared target. Ordinary source calls reuse the compiler's bounded caller/reply machinery. Each declared reply port must have one external destination; internal calls, call-tag startup messages and dynamic internal reply routes reject. A reply keeps its caller identity while publication is blocked. Casts retain their ordinary zero transaction field; only the outer request envelope uses the no-call-slot sentinel.
 
 Hardware owns incarnation admission, bounded request-to-call-slot correlation and the output sequence. Each receive/transmit direction retains one finite packet. A round-robin arbiter skips empty sources and advances only when it captures an application input or output; management has its own parser and response buffer. Persistent eligible sources share accepted transfers fairly, but receiver stalls can take arbitrarily long. One physical application stream still serializes packets: a blocked transmitter prevents new command admission, and a blocked receive head prevents later input packets from passing it. There is no retry history or transparent application replay. The 32-bit request and output counters do not wrap; exhaustion closes further admission instead of reusing an identity.
