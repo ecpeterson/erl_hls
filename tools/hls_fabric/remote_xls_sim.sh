@@ -47,6 +47,7 @@ for test_module in \
     hls_debug_framing.x \
     hls_debug_trace.x \
     hls_debug_observer.x \
+    hls_fence.x \
     hls_spatial_router.x
 do
     "$xls_root/interpreter_main" \
