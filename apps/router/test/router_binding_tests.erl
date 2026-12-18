@@ -78,6 +78,33 @@ receipt_union_test() ->
         ok = result(Fence)
     end).
 
+%% Hand the work to a reader without passing the binding or enumerating any sites.
+%% A second binding covering the same coordinates cannot join this collection.
+-spec receipt_reduction_test() -> ok.
+receipt_reduction_test() ->
+    run(fun(Root, [Left, Middle, Right]) ->
+        Sites = #{{0, 0} => Left, {2, 0} => Middle, {4, 0} => Right},
+        {ok, Bank} = router:bind(Root, Sites),
+        {ok, Other} = router:bind(Root, Sites),
+        {ok, A} = router:submit(span(0, 1), Bank, {write, a}),
+        {ok, B} = router:submit(span(3, 4), Bank, {write, b}),
+        {ok, C} = router:submit(span(2, 2), Other, {write, c}),
+        Plan = #{request => total, identity => 0, timeout => infinity,
+                 project => fun(_, N) -> {ok, N} end, combine => fun erlang:'+'/2},
+        {ok, 0} = router:reduce([], Plan),
+        {error, mixed_bindings} = router:reduce([A, B, C], Plan),
+        Pending = async(fun() -> router:reduce([A, A, B], Plan) end),
+        {'$gen_cast', {write, a}} = next(Left),
+        {'$gen_cast', {write, b}} = next(Right),
+        {'$gen_cast', {write, c}} = next(Middle),
+        gen_server:reply(call(Right, total), 7),
+        gen_server:reply(call(Left, total), 4),
+        {ok, 11} = result(Pending),
+        {ok, _} = router:submit(all, Bank, {release}),
+        [{'$gen_cast', {release}} = next(Pid) || Pid <- [Left, Middle, Right]],
+        ok
+    end).
+
 %% Fail a collective while another member is silent. Its late reply cannot
 %% satisfy the next fence, even when that fence addresses the very same site.
 -spec failed_fence_test() -> ok.

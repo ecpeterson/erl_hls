@@ -50,7 +50,9 @@ For a replaceable roster, a commissioning process supplies the occupied footprin
 ok = router:fence([Write], #{request => status, reply => installed}).
 ```
 
-A receipt means the root forwarded a cast. Another worker can fence receipts from the same binding. A fence uses the same ordering as a reduction. Receipts identify the binding and exact union to query, and their handoff establishes that the submissions preceded the query. Neither operation orders independent writers. Concurrent work can affect the answer.
+A receipt means the root forwarded a cast. Another worker can call `router:reduce(Receipts, Plan)` to query their exact union through the original root. Overlap counts once. An empty list returns `{ok, Identity}`. Receipts from different bindings return `{error, mixed_bindings}` before any query.
+
+`fence/2` specializes this reduction to check for an expected reply. It returns `ok` or `{error, {uncertain, Reason}}`. Handing off the receipts establishes that the submissions preceded the query. Neither operation orders independent writers. Concurrent work can affect the answer.
 
 Sender order guarantees delivery order. A site can still postpone an earlier command. Supply a status that covers the whole prefix, including postponed work. A later successful write must not conceal an earlier failure.
 

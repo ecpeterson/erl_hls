@@ -10,7 +10,7 @@ Point fallback requires an explicit endpoint list.
 -export([rectangle/4, leaf/1, meet/2]).
 %% Multicast and barriers.
 -export([binding/1, lookup/2, members/1]).
--export([bind/2, withdraw/2, rebind/3, fence/2, reduce/3]).
+-export([bind/2, withdraw/2, rebind/3, fence/2, reduce/2, reduce/3]).
 -export([broadcast/3, broadcast/4, submit/3, barrier/3, barrier_request/3]).
 %% Router lifecycle.
 -export([start_link/4, start_link/5, stop/1]).
@@ -178,12 +178,7 @@ An error cannot undo work already admitted. An empty list has no obligations.
 """.
 -spec fence([receipt()], #{request := term(), reply := term(), timeout => infinity}) ->
     ok | {error, {uncertain, term()}}.
-fence([], _) ->
-    ok;
-fence(
-    [#receipt{binding = Binding} | _] = Receipts, #{request := Request, reply := Expected} = Options
-) ->
-    Regions = [Region || #receipt{binding = B, region = Region} <- Receipts, B =:= Binding],
+fence(Receipts, #{request := Request, reply := Expected} = Options) ->
     Check = #{
         request => Request,
         identity => ok,
@@ -196,14 +191,24 @@ fence(
         end,
         combine => fun(ok, ok) -> ok end
     },
+    case reduce(Receipts, maps:merge(maps:with([timeout], Options), Check)) of
+        {ok, ok} -> ok;
+        {error, Why} -> {error, {uncertain, Why}}
+    end.
+
+-doc """
+Reduce over the union of submitted regions, querying each member once through
+the original root. Reject mixed bindings before issuing any request. An empty
+receipt list returns the identity. The plan and ordering are those of reduce/3.
+""".
+-spec reduce([receipt()], reduction()) -> {ok, term()} | {error, term()}.
+reduce([], #{identity := Identity}) ->
+    {ok, Identity};
+reduce([#receipt{binding = Binding} | _] = Receipts, Plan) ->
+    Regions = [Region || #receipt{binding = B, region = Region} <- Receipts, B =:= Binding],
     case length(Regions) =:= length(Receipts) of
-        false ->
-            {error, {uncertain, mixed_bindings}};
-        true ->
-            case query(Regions, Binding, maps:merge(maps:with([timeout], Options), Check)) of
-                {ok, ok} -> ok;
-                {error, Why} -> {error, {uncertain, Why}}
-            end
+        true -> query(Regions, Binding, Plan);
+        false -> {error, mixed_bindings}
     end.
 
 -doc """
