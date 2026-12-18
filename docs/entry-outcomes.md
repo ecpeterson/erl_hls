@@ -6,7 +6,7 @@ An unselected `andalso`, `orelse`, `case`, or `if` expression branch contributes
 
 ## Branching and storage
 
-An entry may choose its complete `{NextData, Actions}` result or an action-list segment with nested `case`/`if` expressions. Complete results and segments may be named and aliased; returning a named result uses the data and payloads captured when it was constructed. Arms may contain local computations and return different ports, message schemas, or list lengths. Lists use literal cons cells, `[]`, `++` over supported segments, or the finite comprehensions described below. Tuple destructuring may bind ordinary values and segments together using fresh variables or `_`, including from a named result. Refutable patterns in these segment bindings are unsupported. Recursive list construction, function-produced lists, dynamic ports, and matching an already-bound segment are rejected. Each port may occur once per selected path. See the shared [callback result binding rules](local-helpers.md#callback-result-bindings).
+An entry may choose its complete `{NextData, Actions}` result or an action-list segment with nested `case`/`if` expressions. Complete results and segments may be named and aliased; returning a named result uses the data and payloads captured when it was constructed. Arms may contain local computations and return different ports, message schemas, or list lengths. Lists use literal cons cells, `[]`, `++` over supported segments, or the finite comprehensions described below. Tuple destructuring may bind ordinary values and segments together using fresh variables or `_`, including from a named result. Refutable patterns in these segment bindings are unsupported. Recursive list construction, function-produced lists, ports without a statically known name in each alternative, and matching an already-bound segment are rejected. Each port may occur once per selected path. See the shared [callback result binding rules](local-helpers.md#callback-result-bindings).
 
 ```erlang
 running(enter, _OldPhase, Data) ->
@@ -39,6 +39,23 @@ Entry callbacks may construct actions with one ordinary list generator over a li
 The compiler expands the literal domain before interface analysis and expected-type propagation, so each resulting port remains static. Macro-expanded literal tables work too. Body evaluation follows list order, once for each matching element; an empty domain evaluates no body. Generator variables shadow outer names, body-local bindings remain private to each iteration, and constructed segment aliases keep their usual eager failure behavior.
 
 Computed domains, filters, multiple generators, and nested comprehensions or closures are not supported. Other body expressions retain the ordinary callback restrictions; a returned action must still expose its constructor, port and message schema. Expansion adds no actor state or scheduling boundary. Existing effect, duplicate-port and path limits apply to the expanded entry.
+
+## Selecting one set member
+
+A phase entry can select a port from a [finite set](type-providers.md#sets-of-finite-atoms) by matching the head of the Erlang ordset. For a field of type `hls_set:set(permission())` with `-type permission() :: write | audit | read.`, declare all three ports in `-hls_outputs`.
+
+```erlang
+active(enter, _, Cell) ->
+    case Cell#cell.both of
+        [] -> {Cell, []};
+        [Port | Rest] ->
+            {Cell#cell{both = Rest}, [{cast, Port, #report{permission = Port}}]}
+    end.
+```
+
+The first member follows Erlang term order, so `audit` precedes `write` even though `write` occupies bit zero. The compiler specializes the nonempty arm once per member. Only the selected arm runs, and the tail commits when the cast is accepted. To drain the remaining set, arrange another entry in the usual way.
+
+Match the record field directly in an entry callback. Both arms must be present and unguarded, in either order. Use fresh variables or `_` for the head and tail. The existing entry path and output limits apply after expansion.
 
 ## Execution contract
 

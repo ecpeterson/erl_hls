@@ -4,6 +4,61 @@
 %% A third-party constructor can give the same atom different meanings by position.
 -hls_type_arguments({example, [atom_domain, literal]}).
 
+%% Select at most one static output in Erlang order, even when its wire code is larger.
+-spec dispatch_test() -> ok.
+dispatch_test() ->
+    M = hls_set_fixture,
+    {ok, active, Initial} = M:init([]),
+    {Initial, []} = M:active(enter, active, Initial),
+    {active, Cell, consume} = M:active(cast, {request, [write], [audit, read]}, Initial),
+    {Next, [{cast, audit, {report, audit}}]} = M:active(enter, active, Cell),
+    {Final, [{cast, read, {report, read}}]} = M:active(enter, active, Next),
+    {Done, [{cast, write, {report, write}}]} = M:active(enter, active, Final),
+    {Done, []} = M:active(enter, active, Done),
+    Interface = hls_actor_interface:from_module(M),
+    ?assertEqual(1, hls_actor_interface:max_entry_effects(Interface)),
+    [?assertEqual([report], hls_actor_interface:output_schemas(Interface, Port))
+        || Port <- [write, audit, read]],
+    ok.
+
+%% Reject refutable, guarded and prebound head/tail patterns before specialization.
+-spec invalid_split_test_() -> [term()].
+invalid_split_test_() ->
+    [?_assertException(error, {unsupported_entry_set_pattern, _},
+        split("both", Pattern, "{Cell, []}", []))
+     || Pattern <- ["[audit | Rest]", "[Port | Port]", "[Cell | Rest]", "[Port | Cell]",
+                    "[Port | invalid]", "[Port, Next | Rest]", "[Port | Rest] when Port =:= audit"]].
+
+%% Bound nested alternatives before constructing a copy for every possible head.
+-spec split_limit_test() -> ok.
+split_limit_test() ->
+    Wrap = fun(_, Body) ->
+        "case Cell#cell.both of [] -> {Cell, []}; [_ | _] -> " ++ Body ++ " end"
+    end,
+    Nested = lists:foldl(Wrap, "{Cell, []}", lists:seq(1, 5)),
+    ?assertError({too_many_hls_statem_entry_variants, 256}, split("both", "[_ | _]", Nested, [])).
+
+%% The field supplies the domain. Every member used as a port must be declared.
+-spec split_domain_test() -> ok.
+split_domain_test() ->
+    ?assertException(error, {expected_entry_set, _, cell, empty},
+        split("empty", "[Port | Rest]", "{Cell, []}", [])),
+    ?assertError({undeclared_hls_statem_name, entry_output, read, [write, audit]},
+        split("both", "[Port | _]", "{Cell, [{cast, Port, #report{}}]}", [write, audit])),
+    Plan = split("both", "[_ | _]", "{Cell, [{cast, fixed, #report{}}]}", [fixed]),
+    ?assertEqual(1, xls_statem_entry:max_effects(Plan)).
+
+%% Exercise a nested case with the nonempty arm first, through static output validation.
+-spec split(string(), string(), string(), [atom()]) -> map().
+split(Field, Pattern, Result, Outputs) ->
+    Record = parse("-record(cell, {both = hls_type:zero() :: hls_set:set(write | audit | read),"
+                   " empty = false :: boolean()})."),
+    Entry = parse("active(enter, _, Cell) -> case Cell#cell.empty of true -> {Cell, []};"
+                  " false -> case Cell#cell." ++ Field ++ " of " ++ Pattern ++ " -> " ++
+                  Result ++ "; [] -> {Cell, []} end end."),
+    [_, {function, _, active, 3, [Clause]}] = xls_entry_comprehensions:forms([Record, Entry], [active]),
+    xls_statem_entry:analyze(Clause, [report], Outputs).
+
 %% A ninth member crosses the byte boundary in the Erlang little-endian codec.
 -spec codec_test() -> ok.
 codec_test() ->

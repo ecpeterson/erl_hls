@@ -1,24 +1,33 @@
 -module(xls_entry_comprehensions).
--moduledoc "Expands finite literal-list comprehensions in state-entry callbacks before interface and expression analysis. Generated effects retain ordinary source order and failure behavior; generator constants expose ports while fresh local names preserve comprehension scope. No source calls run during expansion.".
+-moduledoc """
+Expand finite generators and set patterns in state-entry callbacks.
+A literal port in each alternative keeps interface inference and effect
+validation independent of runtime routing.
+""".
 
 %% Normalize only the declared state-machine entry surface.
 -export([forms/2, clause/1]).
 
 %% Source names known to be bound, including unsafe names retained for later validation.
 -type names() :: #{atom() => true}.
-%% Fresh names avoid every spelling already present in the original clause.
--type state() :: #{next := non_neg_integer(), used := names()}.
+%% Copies count the enclosing set choices before cloning a branch.
+-type state() :: #{
+    next := non_neg_integer(),
+    used := names(),
+    forms := [hls_source:form()],
+    copies := pos_integer()
+}.
 %% Generator domains contain only compile-time scalar and tuple values.
 -type literal() :: atom() | integer() | tuple().
 
--doc "Expands supported comprehensions only in enter clauses of the declared phase functions; other source forms remain unchanged.".
+-doc "Specialize entry comprehensions and cases over a set field in the declared phase functions.".
 -spec forms([hls_source:form()], [atom()]) -> [hls_source:form()].
 forms(Forms, Phases) ->
     [
         case Form of
             {function, Line, Name, 3, Clauses} ->
                 case lists:member(Name, Phases) of
-                    true -> {function, Line, Name, 3, [entry(C) || C <- Clauses]};
+                    true -> {function, Line, Name, 3, [entry(C, Forms) || C <- Clauses]};
                     false -> Form
                 end;
             _ ->
@@ -28,14 +37,18 @@ forms(Forms, Phases) ->
     ].
 
 %% Event discrimination precedes specialization; cast and internal callbacks are unaffected.
--spec entry(erl_parse:abstract_clause()) -> erl_parse:abstract_clause().
-entry({clause, _, [{atom, _, enter}, _, _], _, _} = Clause) -> clause(Clause);
-entry(Clause) -> Clause.
+-spec entry(erl_parse:abstract_clause(), [hls_source:form()]) -> erl_parse:abstract_clause().
+entry({clause, _, [{atom, _, enter}, _, _], _, _} = Clause, Forms) -> clause(Clause, Forms);
+entry(Clause, _) -> Clause.
 
 -doc "Expands one-generator comprehensions over at most 256 literal atoms, integers or tuples. Literal/variable/tuple patterns skip mismatches. Preserves generator shadowing and iteration-local bindings; rejects filters, dynamic domains and nested comprehensions/closures.".
 -spec clause(erl_parse:abstract_clause()) -> erl_parse:abstract_clause().
-clause(Clause = {clause, Line, Patterns, Guards, Body}) ->
-    State0 = #{next => 0, used => variables(Clause)},
+clause(Clause) -> clause(Clause, []).
+
+%% Preserve the source bindings when introducing temporary selectors.
+-spec clause(erl_parse:abstract_clause(), [hls_source:form()]) -> erl_parse:abstract_clause().
+clause(Clause = {clause, Line, Patterns, Guards, Body}, Forms) ->
+    State0 = #{next => 0, used => variables(Clause), forms => Forms, copies => 1},
     {Expanded, _Bound, _State} = expressions(Body, variables(Patterns), State0),
     {clause, Line, Patterns, Guards, Expanded}.
 
@@ -58,8 +71,7 @@ expression({match, Line, Pattern, Value}, Bound0, State0) ->
     {{match, Line, Pattern, Expanded}, maps:merge(Bound, variables(Pattern)), State};
 expression({'case', Line, Subject, Clauses}, Bound0, State0) ->
     {Value, Bound1, State1} = expression(Subject, Bound0, State0),
-    {Arms, Bound, State} = branches(Clauses, Bound1, State1),
-    {{'case', Line, Value, Arms}, Bound, State};
+    case_arms(Line, Value, Clauses, Bound1, State1);
 expression({'if', Line, Clauses}, Bound0, State0) ->
     {Arms, Bound, State} = branches(Clauses, Bound0, State0),
     {{'if', Line, Arms}, Bound, State};
@@ -91,6 +103,98 @@ branches(Clauses, Outer, State0) ->
         Clauses
     ),
     {Expanded, Bound, State}.
+
+%% Exact lists use ordinary pattern lowering. A variable tail asks for a split.
+-spec case_arms(erl_anno:anno(), term(), [erl_parse:abstract_clause()], names(), state()) ->
+    {tuple(), names(), state()}.
+case_arms(L, Field, Clauses, Bound, State = #{forms := Forms}) ->
+    Splits = [C || C = {clause, _, [Pattern], _, _} <- Clauses, open_tail(Pattern)],
+    case {Splits, Field} of
+        {[], _} ->
+            {Arms, After, Next} = branches(Clauses, Bound, State),
+            {{'case', L, Field, Arms}, After, Next};
+        {[Split], {record_field, _, _, Record, {atom, _, Name}}} when Forms =/= [] ->
+            Members = set_members(Record, Name, L, Forms),
+            expand_set(L, Field, Members, Split, Clauses -- [Split], Bound, State);
+        _ ->
+            error({unsupported_entry_set_pattern, L})
+    end.
+
+%% Reject malformed tails and multi-element prefixes through the same diagnostic.
+-spec open_tail(erl_parse:abstract_expr()) -> boolean().
+open_tail({cons, _, _, {nil, _}}) -> false;
+open_tail({cons, _, _, Tail = {cons, _, _, _}}) -> open_tail(Tail);
+open_tail({cons, _, _, _}) -> true;
+open_tail(_) -> false.
+
+%% An ordset's head is the smallest atom, independent of bit positions in its codebook.
+-spec set_members(atom(), atom(), erl_anno:anno(), [hls_source:form()]) -> [atom()].
+set_members(Record, Name, L, Forms) ->
+    [Decl | _] = hls_records:value_declarations(Forms, [Record]),
+    case proplists:get_value(Name, hls_records:fields(Decl)) of
+        {hls_type, hls_set, set, [{hls_type, hls_enum, enum, [Members]}]} ->
+            lists:sort(Members);
+        _ ->
+            error({expected_entry_set, L, Record, Name})
+    end.
+
+%% Evaluate the subject once. Only the first selected arm computes the tail or payload.
+-spec expand_set(erl_anno:anno(), tuple(), [atom()], tuple(), [tuple()], names(), state()) ->
+    {tuple(), names(), state()}.
+expand_set(
+    L,
+    Field,
+    Members,
+    {clause, _, [Pattern = {cons, _, {var, _, Head}, Tail = {var, _, Rest}}], [], Body},
+    [{clause, EL, [{nil, _}], [], Empty}],
+    Bound,
+    State0 = #{copies := Copies}
+) when
+    Head =:= '_' orelse not is_map_key(Head, Bound),
+    Rest =:= '_' orelse not is_map_key(Rest, Bound),
+    Head =/= Rest orelse Head =:= '_'
+->
+    %% Bound nested specialization before constructing any copies.
+    Count = Copies * length(Members),
+    if
+        Count >= 256 -> error({too_many_hls_statem_entry_variants, 256});
+        true -> ok
+    end,
+    {Default, EmptyBound, State1} = expressions(Empty, Bound, State0),
+    {Nonempty, BodyBound, State2} = expressions(
+        Body, maps:merge(Bound, variables(Pattern)), State1#{copies := Count}
+    ),
+    {Name, State3} = fresh(State2#{copies := Copies}),
+    Set = {var, L, Name},
+    {Pairs, State} = lists:mapfoldl(
+        fun(Member, Acc) ->
+            {Test, Next} = fresh(Acc),
+            Flag = {var, L, Test},
+            Singleton = {cons, L, {atom, L, Member}, {nil, L}},
+            Probe = {match, L, Flag, set_call(L, intersects, Set, Singleton)},
+            Bind =
+                case Rest of
+                    '_' -> [];
+                    _ -> [{match, L, Tail, set_call(L, difference, Set, Singleton)}]
+                end,
+            Selected = substitute(Nonempty, #{Head => Member}, #{}),
+            {{Probe, {clause, L, [], [[Flag]], Bind ++ Selected}}, Next}
+        end,
+        State3,
+        Members
+    ),
+    {Probes, Clauses} = lists:unzip(Pairs),
+    Fallback = {clause, EL, [], [[{atom, EL, true}]], Default},
+    Choice = {'if', L, Clauses ++ [Fallback]},
+    Block = {block, L, [{match, L, Set, Field} | Probes] ++ [Choice]},
+    {Block, maps:merge(EmptyBound, BodyBound), State};
+expand_set(L, _, _, _, _, _, _) ->
+    error({unsupported_entry_set_pattern, L}).
+
+%% Use the same typed set primitives as an explicit membership test and removal.
+-spec set_call(erl_anno:anno(), intersects | difference, tuple(), tuple()) -> tuple().
+set_call(L, Op, Set, Singleton) ->
+    {call, L, {remote, L, {atom, L, hls_set}, {atom, L, Op}}, [Set, Singleton]}.
 
 %% A literal domain has no runtime evaluation to move or suppress.
 -spec comprehension(erl_anno:anno(), term(), [term()], names(), state()) -> {term(), state()}.
@@ -244,8 +348,10 @@ rename_locals(Body, Outer, Constants, State0) ->
         Locals
     ).
 
-%% Constants replace only their own generator binding; patterns retain ordinary matching semantics.
+%% Constants replace their own bindings. Anonymous patterns never bind.
 -spec substitute(term(), #{atom() => literal()}, #{atom() => atom()}) -> term().
+substitute({var, _, '_'} = Wildcard, _, _) ->
+    Wildcard;
 substitute({var, Line, Name} = Variable, Constants, Names) ->
     case maps:find(Name, Constants) of
         {ok, Value} ->
