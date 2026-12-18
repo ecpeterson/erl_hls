@@ -201,10 +201,10 @@ def helpers(c: Case) -> None:
 
 
 def atom_sets(c: Case) -> None:
-    """Check every three-member set pair through the emitted actor in DSLX and JIT."""
+    """Exercise all set pairs in DSLX/JIT and each ordered head under stalls through RTL."""
     c.stage_import = True
     c.generate("hls_set_dslx")
-    c.interpret("atom_sets.x")
+    scalar(c, "atom_sets", top="entry_probe", module="atom_sets")
 
 
 def source_helpers(c: Case) -> None:
