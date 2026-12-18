@@ -47,10 +47,15 @@ Host lifecycle commands are rejected for these children.
     management_route => hls_fabric:route(),
     application_route => hls_fabric:route()
 }.
--doc "External effect recipients and finite bounds. pending_limit bounds unacknowledged casts per actor; declared call slots are independent. Timeouts mean uncertainty, never successful fencing. Locally supervised children require owner_loss => preserve.".
+-doc """
+An external output uses a fixed PID or `deferred`. Bind all deferred outputs on each new
+endpoint with hls_statem:connect/2 before enabling effects. An unbound effect fails delivery.
+pending_limit bounds unacknowledged casts per actor. Declared call slots are independent.
+Timeouts mean uncertainty. Locally supervised children require owner_loss => preserve.
+""".
 -type options() :: #{
     owner_loss => hls_domain_backend:owner_loss(),
-    recipients => #{{term(), atom()} => pid()},
+    recipients => #{{term(), atom()} => pid() | deferred},
     pending_limit => pos_integer(),
     poll_ms => pos_integer(),
     management_timeout_ms => pos_integer(),
@@ -121,7 +126,7 @@ Host lifecycle commands are rejected for these children.
     broker_monitors = #{} :: #{reference() => pid()},
     interface :: hls_domain_wire:interface(),
     indices = #{} :: #{hls_nums:u32() => term()},
-    recipients = #{} :: #{{term(), atom()} => pid()},
+    recipients = #{} :: #{term() => #{atom() => pid() | deferred}},
     owner = undefined :: pid() | undefined,
     owner_monitor = undefined :: reference() | undefined,
     authority = undefined :: reference() | undefined,
@@ -255,13 +260,17 @@ init({
     Poll = positive(poll_ms, Options, 10),
     ManagementMs = positive(management_timeout_ms, Options, 1000),
     DeliveryMs = positive(delivery_timeout_ms, Options, 1000),
-    Recipients = maps:get(recipients, Options, #{}),
-    maps:foreach(
-        fun({Id, Port}, Recipient) ->
+    Recipients = maps:fold(
+        fun({Id, Port}, Recipient, Acc) ->
             #{outputs := Outputs} = maps:get(Id, Actors),
-            true = maps:is_key(Port, Outputs) andalso is_pid(Recipient)
+            true =
+                maps:is_key(Port, Outputs) andalso
+                    (is_pid(Recipient) orelse (Recipient =:= deferred andalso Port =/= reply)),
+            Ports = maps:get(Id, Acc, #{}),
+            Acc#{Id => Ports#{Port => Recipient}}
         end,
-        Recipients
+        #{},
+        maps:get(recipients, Options, #{})
     ),
     ok = hls_fabric:register_route(Management, ManagementRoute, self()),
     ok = hls_fabric:register_route(Application, ApplicationRoute, self()),
@@ -433,7 +442,8 @@ handle_info(
     {Actor, Rest} = maps:take(Ref, Monitors),
     Next = State#backend{actors = maps:remove(Actor, State#backend.actors), actor_monitors = Rest},
     case State#backend.retirement of
-        #{sent := true} ->
+        %% Delivery can fail on the final effect, before the ordered retire message runs.
+        #{sent := true, reason := Reason} ->
             {noreply, reconcile(Next)};
         _ ->
             %% A disposable host proxy is not evidence that its remote actor failed.
@@ -1033,7 +1043,8 @@ create_endpoints(Incarnation, State = #backend{interface = #{actors := Bindings}
             Limits = #{
                 cast => Limit,
                 call => maps:get(pending_calls, Contract, 0),
-                addresses => Addresses
+                addresses => Addresses,
+                recipients => maps:get(Id, State#backend.recipients, #{})
             },
             {ok, Endpoint} = hls_domain_endpoint:start(self(), Id, Incarnation, Limits),
             {Ps#{Id => Endpoint}, Ms#{monitor(process, Endpoint) => Id}}
@@ -1218,8 +1229,7 @@ application_response(
     State = #backend{
         indices = Indices,
         interface = #{actors := Bindings},
-        actors = Actors,
-        recipients = Recipients
+        actors = Actors
     }
 ) ->
     Actor = maps:get(Index, Indices),
@@ -1227,8 +1237,7 @@ application_response(
     [Name] = [Name || {Name, I} <- maps:to_list(Ports), I =:= Port],
     {Tag, 0, Message} = hls_domain_wire:message(Binding, Header, Payload),
     true = lists:member(Tag, maps:get(Name, Outputs)),
-    Recipient = maps:get({Actor, Name}, Recipients),
-    maps:get(Actor, Actors) ! {domain_effect, self(), Recipient, Message},
+    maps:get(Actor, Actors) ! {domain_effect, self(), Name, Message},
     State;
 application_response(
     #{kind := Kind, actor := Index, request := Request, disposition := Disposition} = Response,

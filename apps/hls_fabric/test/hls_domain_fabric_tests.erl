@@ -30,6 +30,53 @@ frontier_drains_before_successor_test() ->
         ?assertNotEqual(Endpoint, Successor)
     end).
 
+%% A replacement chooses a new observer. The last old effect still precedes DOWN.
+-spec deferred_recipient_replacement_test() -> ok.
+deferred_recipient_replacement_test() ->
+    Options = #{recipients => #{{worker, effect} => deferred}},
+    with_backend(Options, fun(Backend, Management, _App, Authority, Old) ->
+        Monitor = monitor(process, Old),
+        ok = hls_statem:connect(Old, #{effect => self()}),
+        ?assertEqual({error, delivery_pending}, status(Backend, Management, ready, 2, 1)),
+        deliver(Backend, {0,1}, 4, response(1, 1, 0, 16#02000001, <<7:3,0:29>>)),
+        receive
+            {'$gen_cast', {answer,7}} -> ok;
+            {'DOWN',Monitor,process,Old,_} -> error(retired_before_effect)
+        after 1000 -> error(no_effect) end,
+        receive {'DOWN',Monitor,process,Old,_} -> ok after 1000 -> error(no_retirement) end,
+        New = endpoint(Backend, Authority, 2, 100),
+        Owner = self(),
+        Listener = spawn_link(fun() ->
+            receive {'$gen_cast', Value} -> Owner ! {new, Value} end
+        end),
+        try
+            ok = hls_statem:connect(New, #{effect => Listener}),
+            deliver(Backend, {0,1}, 4, response(2, 2, 0, 16#02000001, <<3:3,0:29>>)),
+            receive
+                {new, {answer,3}} -> ok;
+                {'$gen_cast', _} -> error(old_observer)
+            after 1000 -> error(no_new_effect) end
+        after
+            unlink(Listener),
+            exit(Listener, shutdown)
+        end
+    end).
+
+%% An unbound effect at the retirement frontier must fail delivery, not release a successor.
+-spec unbound_output_at_retirement_test() -> ok.
+unbound_output_at_retirement_test() ->
+    Options = #{recipients => #{{worker, effect} => deferred}},
+    with_backend(Options, fun(Backend, Management, _App, _Authority, Endpoint) ->
+        Mon = monitor(process, Backend),
+        ?assertEqual({error, delivery_pending}, status(Backend, Management, ready, 2, 1)),
+        ?assertEqual({error, not_ready_or_stale}, hls_statem:connect(Endpoint, #{effect => self()})),
+        deliver(Backend, {0,1}, 4, response(1, 1, 0, 16#02000001, <<7:3,0:29>>)),
+        receive
+            {'DOWN',Mon,process,Backend,{endpoint_down,{unbound_output,effect}}} -> ok;
+            {'$gen_cast', _} -> error(unbound_delivery)
+        after 1000 -> error(delivery_failure_missing) end
+    end).
+
 %% Stop completion waits for already-produced replies/effects and actual endpoint death.
 -spec stopped_waits_for_frontier_and_endpoint_test() -> ok.
 stopped_waits_for_frontier_and_endpoint_test() ->
