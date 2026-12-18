@@ -7,7 +7,7 @@ owns the matching framing, incarnation admission and output sequence frontier.
 -include_lib("hls_runtime/include/hls_domain_lifecycle.hrl").
 
 %% Trusted emitted interface and ordinary record conversion.
--export([load/1, check/1, request/7, message/3]).
+-export([load/1, check/1, credit/1, request/7, message/3]).
 %% Management and application envelope conversion.
 -export([management/4, observation/2, application/2, publication/3, supervision/2]).
 -export_type([
@@ -27,8 +27,8 @@ owns the matching framing, incarnation admission and output sequence frontier.
 -type bounds() :: {hls_nums:u16(), hls_nums:u16(), hls_nums:u16(), hls_nums:u16()}.
 -doc "Receipt point for a rectangle in one incarnation.".
 -type completion() :: admitted | consumed.
--doc "Point calls and casts or one rectangular cast with its requested receipt.".
--type mode() :: call | cast | {rectangle, bounds(), completion()}.
+-doc "Point commands, rectangular casts and checked rectangular calls.".
+-type mode() :: call | cast | {rectangle, bounds(), completion()} | {fence, bounds()}.
 -doc "Trusted build output; concrete descriptor providers remain runtime dependencies.".
 -type interface() :: #{
     actors := #{term() => actor()},
@@ -155,6 +155,12 @@ check_route({Source, Destination}) when
 ->
     ok.
 
+-doc "The submitting endpoint reserves one caller slot per fence. Casts retain separate credit.".
+-spec credit(mode()) -> call | cast.
+credit({rectangle, _, _}) -> cast;
+credit({fence, _}) -> call;
+credit(Point) -> Point.
+
 -doc "Encodes one typed call/cast before transmission. Slot is the bounded call slot or envelope sentinel 255 for a cast; cast frames retain txid zero. Session is the deployment-attested nonzero transport identity; Request is never reused within it.".
 -spec request(
     actor(),
@@ -169,20 +175,68 @@ check_route({Source, Destination}) when
 %% The original rectangle request selects admission at the ingress register.
 request(Binding, {rectangle, Bounds}, Message, Session, Epoch, Request, Slot) ->
     request(Binding, {rectangle, Bounds, admitted}, Message, Session, Epoch, Request, Slot);
-%% Both rectangle operations carry the same cast frame and inclusive bounds.
+%% The ordinary typed frame and caller slot are independent of spatial selection.
 request(
-    Binding,
-    {rectangle, {X0, Y0, X1, Y1} = Bounds, Completion},
+    Binding = #{index := Actor, schemas := Schemas, contract := Contract},
+    Mode,
     Message,
     Session,
-    Epoch,
+    Incarnation,
     Request,
-    255
-) ->
+    Slot
+) when
+    is_tuple(Message), tuple_size(Message) > 0, Session > 0, Session < (1 bsl 64)
+->
     Tag = element(1, Message),
+    {Kind, Address} = destination(Mode, Binding, Tag),
+    {Transaction, Replies} =
+        case {credit(Mode), Contract} of
+            {call, #{calls := Calls}} ->
+                true = Slot >= 0 andalso Slot < maps:get(pending_calls, Contract, 1),
+                case maps:find(Tag, Calls) of
+                    {ok, Tags} -> {Slot, Tags};
+                    error -> error({invalid_request, call, Tag})
+                end;
+            {cast, #{casts := Casts}} ->
+                255 = Slot,
+                case lists:member(Tag, Casts) of
+                    true -> {0, []};
+                    false -> error({invalid_request, cast, Tag})
+                end
+        end,
+    #{selector := Selector, codec := Codec} = maps:get(Tag, Schemas),
+    Payload = hls_codec:align(hls_record_codec:pack(Codec, Message), 32),
+    Header = (Selector bsl 24) bor (Transaction bsl 8) bor (byte_size(Payload) div 4),
+    {
+        <<Session:64/little, Incarnation:64/little, Actor:32/little, Request:32/little,
+            Kind:32/little, Slot:32/little, Address/binary, Header:32/little, Payload/binary>>,
+        Replies
+    };
+request(_Actor, Mode, Message, _Session, _Incarnation, _Request, _Slot) ->
+    error({invalid_request, Mode, Message}).
+
+%% Only a declared operation can extend the ordinary command with coordinates.
+-spec destination(mode(), actor(), atom()) -> {0..4, binary()}.
+destination(cast, _, _) ->
+    {0, <<>>};
+destination(call, _, _) ->
+    {1, <<>>};
+destination({rectangle, Bounds, Completion}, Binding, Tag) ->
+    Kind =
+        case Completion of
+            admitted -> 2;
+            consumed -> 3
+        end,
+    {Kind, coordinates(Binding, Tag, rectangle, Bounds)};
+destination({fence, Bounds}, Binding, Tag) ->
+    {4, coordinates(Binding, Tag, fence, Bounds)}.
+
+%% A physical rectangle is inclusive. Its representative can lie outside it.
+-spec coordinates(actor(), atom(), rectangle | fence, bounds()) -> binary().
+coordinates(Binding, Tag, Operation, {X0, Y0, X1, Y1} = Bounds) ->
     Address = maps:get(Tag, maps:get(ingress, Binding, #{}), #{}),
     case Address of
-        #{rectangle := {W, H}} when
+        #{Operation := {W, H}} when
             is_integer(X0),
             is_integer(Y0),
             is_integer(X1),
@@ -194,71 +248,13 @@ request(
             Y0 =< Y1,
             Y1 < H
         ->
-            {<<Prefix:24/binary, 0:32/little, 255:32/little, Frame/binary>>, []} =
-                request(Binding, cast, Message, Session, Epoch, Request, 255),
-            Kind =
-                case Completion of
-                    admitted -> 2;
-                    consumed -> 3
-                end,
-            {
-                <<Prefix/binary, Kind:32/little, 255:32/little, X0:16/little, Y0:16/little,
-                    X1:16/little, Y1:16/little, Frame/binary>>,
-                []
-            };
-        #{rectangle := _} ->
+            <<X0:16/little, Y0:16/little, X1:16/little, Y1:16/little>>;
+        #{Operation := _} ->
             error({invalid_rectangle, Bounds});
+        _ when Operation =:= fence -> error({unsupported_rectangle_fence, Tag});
         _ ->
             error({unsupported_rectangle_cast, Tag})
-    end;
-%% A point command routes to the addressed actor's source-derived position.
-request(
-    #{index := Actor, schemas := Schemas, contract := Contract},
-    Mode,
-    Message,
-    Session,
-    Incarnation,
-    Request,
-    Slot
-) when
-    is_tuple(Message), tuple_size(Message) > 0, Session > 0, Session < (1 bsl 64)
-->
-    Tag = element(1, Message),
-    Replies =
-        case {Mode, Contract} of
-            {call, #{calls := Calls}} ->
-                true = Slot >= 0 andalso Slot < maps:get(pending_calls, Contract, 1),
-                case maps:find(Tag, Calls) of
-                    {ok, Tags} -> Tags;
-                    error -> error({invalid_request, call, Tag})
-                end;
-            {cast, #{casts := Casts}} ->
-                255 = Slot,
-                case lists:member(Tag, Casts) of
-                    true -> [];
-                    false -> error({invalid_request, cast, Tag})
-                end
-        end,
-    #{selector := Selector, codec := Codec} = maps:get(Tag, Schemas),
-    Payload = hls_codec:align(hls_record_codec:pack(Codec, Message), 32),
-    Kind =
-        case Mode of
-            cast -> 0;
-            call -> 1
-        end,
-    Transaction =
-        case Mode of
-            cast -> 0;
-            call -> Slot
-        end,
-    Header = (Selector bsl 24) bor (Transaction bsl 8) bor (byte_size(Payload) div 4),
-    {
-        <<Session:64/little, Incarnation:64/little, Actor:32/little, Request:32/little,
-            Kind:32/little, Slot:32/little, Header:32/little, Payload/binary>>,
-        Replies
-    };
-request(_Actor, Mode, Message, _Session, _Incarnation, _Request, _Slot) ->
-    error({invalid_request, Mode, Message}).
+    end.
 
 -doc "Decodes a canonical record from its ordinary frame. Rejects unknown tags, flags, lengths and nonzero padding.".
 -spec message(actor(), hls_nums:u32(), binary()) -> {atom(), byte(), tuple()}.

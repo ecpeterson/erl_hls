@@ -3,6 +3,9 @@ import std;
 import arbitration;
 import domain;
 import domain_codes;
+import ingress as rectangles;
+import hls_fence;
+import hls_bits;
 import domain_frames as framing;
 
 // Lifecycle wire widths come from the compiled Erlang enum descriptors.
@@ -26,6 +29,113 @@ pub struct Call { valid: bool, abandoned: bool, request: u32 }
 struct Command { valid: bool, call: bool, slot: u32, target: u2, x: u16, y: u16 }
 // One selected external source stream. Reply slots are local to that source actor.
 struct Output { valid: bool, actor: u32, port: u32, reply: bool, base: u32, count: u32, frame: axis::Frame }
+// The decoder indexes domain actors. Store just one outstanding bit per
+// recipient of this target. Its local bit order also indexes the caller bases.
+const FENCE_ENABLED = @@FENCE_ENABLED@@;
+const FENCE_SIZE = u32:@@FENCE_SIZE@@;
+const FENCE_CAPACITY = u32:@@FENCE_CAPACITY@@;
+const FENCE_OK = u8:@@FENCE_SUCCESS@@;
+const FENCE_ERR = u8:@@FENCE_ERROR@@;
+const FENCE_WORDS = u8:@@FENCE_WORDS@@;
+const FENCE_TARGET = u2:@@FENCE_TARGET@@;
+const FENCE_PORT = u32:@@FENCE_PORT@@;
+const ACTORS = u32[FENCE_SIZE]:[@@FENCE_INDICES@@];
+const BASES = u32[FENCE_SIZE]:[@@FENCE_BASES@@];
+type DomainMask = bits[@@FENCE_ACTORS@@];
+type Members = bits[FENCE_SIZE];
+type Actor = bits[@@FENCE_ACTOR_BITS@@];
+type Slot = bits[@@FENCE_SLOT_BITS@@];
+type Key = bits[@@FENCE_KEY_BITS@@];
+// A partial final byte occupies the high bits of that byte. Retain the
+// leading stream bits and restore the padding before serializing a reply.
+type Diagnostic = bits[@@FENCE_BITS@@];
+const DIAGNOSTIC_PADDING = axis::PAYLOAD_BITS - bit_count<Diagnostic>();
+
+// The arbiter grants one reply per edge. Only a refusal needs retained data.
+// Announced marks a lane whose first answer cannot be changed while draining.
+struct Check {
+  owed: Members, announced: bool, valid: bool, refused: bool,
+  key: Key, representative: Actor, slot: Slot, diagnostic: Diagnostic,
+}
+type Checks = Check[FENCE_CAPACITY];
+
+// Input admission, an ordinary reply and an aggregate reply occupy mutually
+// exclusive turns. Keep array updates local to the call ledger.
+fn account(calls: Call[SLOT_COUNT], command: Command, admitted: bool, request: u32,
+           retire: bool, owner: u32, reply: bool, index: u32) -> Call[SLOT_COUNT] {
+  if admitted && command.call {
+    update(calls, command.slot, Call { valid:true, abandoned:false, request })
+  } else if retire || reply {
+    update(calls, if retire { owner } else { index }, zero!<Call>())
+  } else { calls }
+}
+
+// Project the ingress selection onto the target's physical return ports.
+fn membership(selection: DomainMask) -> Members {
+  for (i, mask): (u32, Members) in u32:0..FENCE_SIZE {
+    mask | ((selection[ACTORS[i]+:bool] as Members) << i)
+  }(Members:0)
+}
+
+// A selected member cannot already owe a point reply for the same local key.
+fn conflict(calls: Call[SLOT_COUNT], members: Members, slot: u32) -> bool {
+  for (i, busy): (u32, bool) in u32:0..FENCE_SIZE {
+    busy || (members[i+:bool] && calls[BASES[i] + slot].valid)
+  }(false)
+}
+
+// Disjoint lanes may share a key. Check the entire key before any narrowing.
+fn reserved(checks: Checks, members: Members, slot: u32) -> bool {
+  for (i, busy): (u32, bool) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    busy || (c.key as u32 == slot && or_reduce(c.owed & members))
+  }(false)
+}
+
+// Find a reusable lane and a pending answer independently. A pending answer
+// takes priority over every new input or transfer, so at most one can be valid.
+fn scan(checks: Checks) -> (u32, Check) {
+  for (i, acc): (u32, (u32, Check)) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    (if !c.valid && !or_reduce(c.owed) && acc.0 == FENCE_CAPACITY { i } else { acc.0 },
+     if c.valid { c } else { acc.1 })
+  }((FENCE_CAPACITY, zero!<Check>()))
+}
+
+// An empty selection succeeds immediately. Admission reserved a free lane.
+fn start_check(checks: Checks, free: u32, members: Members, actor: u32, slot: u32, key: u8) -> Checks {
+  let empty = !or_reduce(members);
+  update(checks, free, Check { owed: members, announced: empty, valid: empty,
+    representative: actor as Actor, slot: slot as Slot, key: key as Key, ..zero!<Check>() })
+}
+
+// One (member, key) belongs to at most one lane. Drain its obligation even
+// after publishing a refusal or losing the original transport session.
+fn collect(checks: Checks, port: Output, sender: Members, take: bool, retire: bool) -> Checks {
+  for (i, next): (u32, Checks) in u32:0..FENCE_CAPACITY {
+    let c = checks[i];
+    let arrived = if take && c.key as u8 == port.frame.header.txid { sender & c.owed } else { Members:0 };
+    let refused = or_reduce(arrived) && port.frame.header.op == FENCE_ERR;
+    let (owed, finish) = hls_fence::progress(c.owed, c.announced, arrived, refused);
+    update(next, i, Check { owed, announced: c.announced || finish, valid: (c.valid && !retire) || finish,
+      refused: if finish { refused } else { c.refused },
+      diagnostic: if finish && refused {
+        hls_bits::to_stream(port.frame.payload)[DIAGNOSTIC_PADDING+:Diagnostic]
+      } else { c.diagnostic }, ..c })
+  }(checks)
+}
+
+// Reconstruct the common source header from the retained call schema.
+fn summary(c: Check) -> axis::Frame {
+  axis::Frame {
+    header: axis::Header { op: if c.refused { FENCE_ERR } else { FENCE_OK }, txid: c.key as u8,
+      payload_words: if c.refused { FENCE_WORDS } else { u8:0 }, flags: u8:0 },
+    payload: if c.refused {
+      hls_bits::from_stream(c.diagnostic ++ zero!<bits[DIAGNOSTIC_PADDING]>())
+    } else { bits[axis::PAYLOAD_BITS]:0 },
+  }
+}
+
 // External pin ABI; application backpressure never owns management's parser or output.
 pub struct Inputs {
   reset: bool, transport_reset: bool, transport_session: u64,
@@ -56,7 +166,7 @@ pub struct State {
   application_tx: Packet, application_tx_valid: bool, application_position: u32,
   management_pending: bool, management_request: u32, management_header: u32, management_route: u32,
   management_status: Status, management_action: Action,
-  calls: Call[SLOT_COUNT], incarnation: u64, last_request: u32,
+  calls: Call[SLOT_COUNT], @@FENCE_FIELD@@ incarnation: u64, last_request: u32,
   sequence: u32, cursor: u32, fault: bool, session: u64, attached: bool,
   watched: u64, acknowledged: u64, retirement: Retirement,
 }
@@ -127,6 +237,16 @@ fn snapshot(s: State, observed: domain::Outputs) -> Packet {
   Packet { route: s.management_route, header: framing::header(s.management_header,u8:1,
     if SUPERVISED {u8:28} else {u8:18}), payload }
 }
+// Drive each output from one grant. Keep the per-port expansion local.
+fn commit(previous: domain::State, control: domain::Inputs, valid: bool,
+          granted: bool, grant: u32, point: bool) -> domain::Tick {
+  domain::tick_point(previous,domain::Inputs {
+    ingress_valid: valid,
+    @@OUTPUT_READY@@
+    ..control
+  }, point)
+}
+
 // Advance only a completed stream transfer. A blocked beat is stable until accepted.
 pub fn tick(previous: State, io: Inputs) -> Tick {
   @@EXTERNAL_CONTROL@@
@@ -136,8 +256,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let abandoned = unroll_for! (i, calls): (u32, Call[SLOT_COUNT]) in u32:0..SLOT_COUNT {
     update(calls, i, Call { abandoned: calls[i].valid, ..calls[i] })
   }(previous.calls);
-  let s = if establish {
-    State { core: previous.core, incarnation: previous.incarnation, calls: abandoned,
+  let s: State = if establish {
+    State { core: previous.core, incarnation: previous.incarnation, calls: abandoned, @@FENCE_RESTORE@@
       session: io.transport_session, attached: true, ..zero!<State>() }
   } else { previous };
   let connected = s.attached && !s.fault && !io.reset && !establish;
@@ -173,27 +293,35 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let slot = word(app,u32:5);
   // Multicast adds two packed coordinate words ahead of the ordinary frame.
   let consumed_receipt = kind == u32:3;
-  let rectangle = kind == u32:2 || consumed_receipt;
+  let checked = FENCE_ENABLED && kind == u32:4;
+  let rectangle = kind == u32:2 || consumed_receipt || checked;
   let lo = word(app,u32:6);
   let hi = word(app,u32:7);
   let (x0,y0,x1,y1) = (lo as u16, lo[16+:u16], hi as u16, hi[16+:u16]);
   let record = if rectangle {app.payload >> u32:256} else {app.payload >> u32:192};
   let frame = axis::Frame { header: axis::header_from_bits(record as u32), payload: (record >> u32:32) as bits[axis::PAYLOAD_BITS] };
-  let selection = command(actor,frame.header.op,kind,slot,frame.header.payload_words,x0,y0,x1,y1);
+  let selection: Command = command(actor,frame.header.op,kind,slot,frame.header.payload_words,x0,y0,x1,y1);
   let current = s.core.control.data.lifecycle.current;
-  let live_calls = if current == s.incarnation { s.calls } else { zero!<Call[SLOT_COUNT]>() };
+  let live_calls: Call[SLOT_COUNT] = if current == s.incarnation { s.calls } else { zero!<Call[SLOT_COUNT]>() };
   let last_request = if current == s.incarnation { s.last_request } else { u32:0 };
   let stale = incarnation == u64:0 || incarnation != current || s.core.control.data.lifecycle.phase != domain_codes::PHASE_READY || request <= last_request || request == u32:0 ||
     (SUPERVISED && (!parent_admission || s.watched != current || s.retirement.valid));
   let malformed = s.application_rx.bad || app.route != u32:1 || app.header[24+:u8] != u8:2 || (app.header & u32:0x00ffff00) != u32:0 ||
     app.header[0+:u8] as u32 != u32:9 + (rectangle as u32)*u32:2 + frame.header.payload_words as u32 ||
-    !selection.valid || frame.header.txid as u32 != (if kind == u32:1 {slot} else {u32:0}) || frame.header.flags != u8:0;
-  let occupied = selection.call && live_calls[selection.slot].valid;
+    !selection.valid || frame.header.txid as u32 != (if selection.call {slot} else {u32:0}) || frame.header.flags != u8:0;
   let exhausted = s.sequence == u32:0xffffffff;
   let bounds = if rectangle {x0 ++ y0 ++ x1 ++ y1} else {selection.x ++ selection.y ++ selection.x ++ selection.y};
   let spatial = bounds ++ selection.target ++
     frame.header.payload_words ++ frame.header.txid ++ frame.header.flags ++ frame.header.op ++ frame.payload;
-  let control = domain::Inputs {
+  let checks: Checks = if current == s.incarnation { @@FENCE_READ@@ } else { zero!<Checks>() };
+  let (free, answer) = scan(checks);
+  let decoded = rectangles::decode(spatial);
+  let members = membership(decoded.selected as DomainMask);
+  let invalid_check = checked && (!decoded.canonical || selection.target != FENCE_TARGET);
+  let occupied = selection.call && (live_calls[selection.slot].valid || reserved(checks, members, slot) ||
+    if checked && selection.call { free == FENCE_CAPACITY || conflict(live_calls, members, slot) }
+    else { false });
+  let control: domain::Inputs = domain::Inputs {
     // A partition's crossing-fabric fault is independent of its host session.
     // Standalone domains have no external crossing fabric and bind this false.
     reset: core_reset, transport_fault: @@FABRIC_FAULT@@,
@@ -203,7 +331,7 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   };
   // Availability is a pre-edge observation, independent of application handshakes.
   // Only these narrow output fields survive this preview; its successor is unused.
-  let observation = domain::tick(s.core, control).output;
+  let observation: domain::Outputs = domain::tick(s.core, control).output;
   let watch_ready = parent_admission && observation.domain_phase == domain_codes::PHASE_READY &&
     observation.domain_current != u64:0 && !core_reset;
   let watch_match = management_epoch == observation.domain_current && management_epoch != u64:0;
@@ -226,42 +354,51 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   } else {s.retirement};
   // A reset or fenced core may report ready to discard stale input. Only live
   // network readiness certifies that the last selected inbox committed take.
-  let fenced = consumed_receipt && !observation.domain_admission;
+  let fenced = (consumed_receipt || checked) && !observation.domain_admission;
   // A full point mailbox returns busy before acquiring the shared ingress. A
   // later request for a disjoint site can still supply the needed peer event.
   let full = !rectangle && observation.app_ingress_ready && !domain::point_room(s.core, actor);
-  let reject = stale || fenced || malformed || occupied || full || exhausted;
+  let reject = stale || fenced || malformed || invalid_check || occupied || full || exhausted;
   let ingress = application_session && s.application_rx.full && (reject || observation.app_ingress_ready);
   // An unobserved successor may hold an effect, but cannot monopolize stale-request rejection.
   let output_enabled = !SUPERVISED || (parent_admission && s.watched == current && !receipt.valid);
-  let eligible = if output_enabled {observation} else {zero!<domain::Outputs>()};
+  let eligible: domain::Outputs = if output_enabled {observation} else {zero!<domain::Outputs>()};
   let (available, grant) = arbitrate(eligible, ingress, s.cursor);
-  let granted = available && app_space && connected && !exhausted;
+  // An aggregate takes one output turn. Its admission already released RX.
+  let retire = answer.valid && output_enabled && app_space && connected && !exhausted;
+  let publish = retire && !live_calls[answer.slot as u32].abandoned;
+  let granted = available && app_space && connected && !exhausted && !retire;
   let input_turn = grant == OUTPUT_COUNT;
   let offer = granted && input_turn;
-  // Commit the actor/link network once, with exactly one selected external transfer.
-  let core = domain::tick_point(s.core,domain::Inputs {
-    ingress_valid: offer && !reject && !s.awaiting_consumption,
-    @@OUTPUT_READY@@
-    ..control
-  }, !rectangle);
-  let selected = output(grant,core.output);
+  let core: domain::Tick = commit(s.core, control, offer && !reject && !s.awaiting_consumption,
+                                  granted, grant, !rectangle);
+  let selected: Output = output(grant,core.output);
   let output_take = granted && !input_turn && selected.valid;
   let reply_index = selected.base + selected.frame.header.txid as u32;
-  let valid_reply = !selected.reply || (selected.frame.header.txid as u32 < selected.count && live_calls[reply_index].valid);
+  let sender = membership(DomainMask:1 << selected.actor);
+  let member = selected.reply && reserved(checks, sender, selected.frame.header.txid as u32);
+  let valid_reply = if member {
+    selected.port == FENCE_PORT && (selected.frame.header.op == FENCE_OK || selected.frame.header.op == FENCE_ERR)
+  } else {
+    !selected.reply || (selected.frame.header.txid as u32 < selected.count && live_calls[reply_index].valid)
+  };
   let output_good = output_take && valid_reply;
-  let output_emit = output_good && !(selected.reply && live_calls[reply_index].abandoned);
+  let output_emit = output_good && !member && !(selected.reply && live_calls[reply_index].abandoned);
   let input_grant = offer && (reject || core.output.app_ingress_ready);
   // Keep the complete RX packet as the receipt identity. Offer it exactly once.
   let launch = input_grant && consumed_receipt && !reject && !s.awaiting_consumption;
   let input_take = input_grant && !launch;
-  let new_sequence = s.sequence + (input_take || output_emit) as u32;
-  let disposition = if stale || fenced { u32:1 } else if malformed { u32:2 } else if occupied || full { u32:3 } else if exhausted { u32:4 } else { u32:0 };
-  let accepted_calls = if input_take && !reject && selection.call {
-    update(live_calls,selection.slot,Call {valid:true,abandoned:false,request})
-  } else { live_calls };
-  let calls = if output_good && selected.reply { update(accepted_calls,reply_index,zero!<Call>()) } else { accepted_calls };
-  let application_tx = if input_take {
+  let new_sequence = s.sequence + (input_take || output_emit || publish) as u32;
+  let disposition = if stale || fenced { u32:1 } else if malformed || invalid_check { u32:2 } else if occupied || full { u32:3 } else if exhausted { u32:4 } else { u32:0 };
+  let calls = account(live_calls, selection, input_take && !reject, request,
+                      retire, answer.slot as u32, output_good && selected.reply && !member, reply_index);
+  let next_checks: Checks = if input_take && !reject && checked {
+    start_check(checks, free, members, actor, selection.slot, frame.header.txid)
+  } else { collect(checks, selected, sender, output_good && member, retire) };
+  let application_tx: Packet = if publish {
+    response(s.session,new_sequence,current,answer.representative as u32,live_calls[answer.slot as u32].request,
+      u32:0,FENCE_PORT,summary(answer),u8:3,u32:0)
+  } else if input_take {
     response(s.session,new_sequence,incarnation,actor,request,disposition,u32:0,zero!<axis::Frame>(),u8:2,app.header)
   } else if output_emit {
     response(s.session,new_sequence,current,selected.actor,if selected.reply {live_calls[reply_index].request} else {u32:0},u32:0,
@@ -271,8 +408,9 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let management_capture = connected && s.management_pending && mgmt_space;
   let wire_fault = s.fault || (output_take && !valid_reply) || exhausted ||
     (connected && management_session && s.management_rx.full && (s.management_rx.bad || !(management_inspect || management_request || management_observer) || !management_envelope_valid || (management_request && !management_codes_valid)));
-  let next = State {
+  let next: State = State {
     core:core.state, incarnation:current, calls,
+    @@FENCE_STORE@@
     watched:if management_take && ack_accept {u64:0} else if management_take && watch_accept {management_epoch} else {s.watched},
     acknowledged:if management_take && ack_accept {management_epoch} else {s.acknowledged},
     retirement:if management_take && ack_accept {zero!<Retirement>()} else {receipt},
@@ -285,7 +423,7 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
     management_tx:if management_capture {snapshot(State{sequence:new_sequence,retirement:receipt,..s},core.output)} else {s.management_tx},
     management_tx_valid:management_capture || (s.management_tx_valid && !mgmt_done),
     management_position:if mgmt_done || management_capture {u32:0} else {s.management_position+(connected && s.management_tx_valid && io.management_output_ready) as u32},
-    application_tx, application_tx_valid:input_take || output_emit || (s.application_tx_valid && !app_done),
+    application_tx, application_tx_valid:input_take || output_emit || publish || (s.application_tx_valid && !app_done),
     application_position:if app_done || input_take || output_emit {u32:0} else {s.application_position+(connected && s.application_tx_valid && io.application_output_ready) as u32},
     management_pending:management_take || (s.management_pending && !management_capture),
     management_request:if management_take {word(management,u32:0)} else {s.management_request},

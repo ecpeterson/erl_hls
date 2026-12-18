@@ -25,6 +25,7 @@ calls and ignores new casts while delivering retained output. It never follows a
     cast := pos_integer(),
     call := non_neg_integer(),
     addresses => #{atom() => map()},
+    fences => #{atom() => map()},
     recipients => recipients()
 }.
 -record(endpoint, {
@@ -75,6 +76,12 @@ handle_call({'$hls_domain_cast', Message}, From, State) ->
 %% Source addresses are immutable metadata, including during retirement.
 handle_call('$hls_cast_addresses', _, State = #endpoint{limits = Limits}) ->
     {reply, maps:get(addresses, Limits, #{}), State};
+%% The source must declare which calls have a hardware collector.
+handle_call('$hls_fence_addresses', _, State = #endpoint{limits = Limits}) ->
+    {reply, maps:get(fences, Limits, #{}), State};
+%% One call owns the aggregate reply until delivery or retirement.
+handle_call({'$hls_rectangle_fence', Bounds, Request}, From, State) ->
+    issue({fence, Bounds}, Request, From, none, State);
 %% Rectangle casts use this incarnation and one cast credit at the submitting endpoint.
 handle_call({'$hls_rectangle_cast', Bounds, Message, Completion}, From, State) when
     Completion =:= admitted; Completion =:= consumed
@@ -201,6 +208,11 @@ available(Mode, #endpoint{pending = Pending, limits = Limits}) ->
     {reply, term(), #endpoint{}} | {noreply, #endpoint{}}.
 issue(_Mode, _Message, _From, _Token, State = #endpoint{retiring = true}) ->
     {reply, {error, not_ready_or_stale}, State};
+%% A cast-only endpoint has no call slots. Waiting for credit cannot help.
+issue({fence, _}, Request, _, _, State = #endpoint{limits = #{fences := Fences}}) when
+    not is_map_key(element(1, Request), Fences)
+->
+    {reply, {error, {unsupported_rectangle_fence, element(1, Request)}}, State};
 issue(
     Mode,
     Message,
@@ -213,11 +225,7 @@ issue(
         pending = Pending
     }
 ) ->
-    Credit =
-        case Mode of
-            {rectangle, _, _} -> cast;
-            _ -> Mode
-        end,
+    Credit = hls_domain_wire:credit(Mode),
     case available(Credit, State) of
         false ->
             {reply, {error, busy}, State};

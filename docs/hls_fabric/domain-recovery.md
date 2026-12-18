@@ -118,6 +118,26 @@ Timeout, disconnect or retirement can leave a partially consumed rectangle. Repl
 
 Each receipt belongs to one managed domain and incarnation. The [partition stream](source-protocol.md) already fans global rectangle commands out to device roles in order. A distributed consumption fence would need a correlated receipt from each selected role and a failure outcome when any role is lost after partial delivery.
 
+### Checking a rectangle
+
+Use a checked call when consuming a marker cannot establish whether earlier work succeeded. Give every member of a target the same status call, an empty success record and one diagnostic record. The status must remember earlier failures across later writes.
+
+```erlang
+hls_protocol_domain:write_stream(Config, Directory,
+    #{rectangle_fence => {workers, status, installed, rejected},
+      fence_capacity => 2}).
+```
+
+At commissioning, `hls_domain_fabric:fence_addresses(Endpoint)` lists the checked tags. Send `hls_domain_fabric:fence_rectangle(Endpoint, Bounds, {status})` after the covered commands have reached this bank. A request occupies one call slot on the submitting endpoint. The endpoint may be outside the rectangle. The framed port sends one admission and, on acceptance, one typed reply. Empty selections succeed. A refusal reports the first diagnostic selected by the output arbiter. This reply identifies the submitting endpoint. Include the failing site in the diagnostic if the caller needs it.
+
+The default is one outstanding check. Set `fence_capacity` at build time to reserve more, up to the total number of call slots on this target. Once all selected inboxes consume the first call, another check can enter while the first still awaits replies. Disjoint checks can share a local transaction number. Overlapping checks require different numbers. A check that cannot reserve a collector or a call that would reuse a live slot receives `busy`. Releases can still enter through the shared ingress.
+
+Each selected member holds its local transaction number until its reply drains. An early refusal frees the representative's host call slot but leaves the remaining members' reservations and the collector occupied. Session replacement abandons the old answer and preserves outstanding obligations until drainage or incarnation change.
+
+Each collector stores one bit per member of the declared target, three flags, the representative index, host slot index, local transaction number and diagnostic payload. Indices use the width of their ranges. Each field has at least one bit. The two-member test target uses 21 bits per check, including an 11-bit diagnostic. These are source storage counts before synthesis.
+
+A member must consume the status call before waiting for a later host release on this ingress. The member can retain its reply handle. Use `gen_server:send_request(Endpoint, hls_domain_fabric:fence_request(Bounds, {status}))` to keep the release producer runnable. A timeout cannot identify a failed member or establish that no work ran.
+
 ## Stop and supervised lifetime
 
 The shared lifecycle accepts incarnation-specific `stop`. It closes admission and reaches `stopped` only after the fence acknowledgement, without pulsing reset, running initialization or allocating a successor. A repeated stop is idempotent; a stale command cannot stop a newer incarnation. Replacement from stopped starts a fresh lifetime through the ordinary reset and initialization sequence.
