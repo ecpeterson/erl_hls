@@ -93,9 +93,9 @@ def check_responses(trace: Path, tags: dict) -> dict:
     assert not words
     busy = {(1, 2), (1, 3), (1, 7), (1, 11), (1, 13), (2, 1)}
     # Session and triggering request map to (representative, caller, refusal).
-    replies = {(1, 5): (0, 1, 0), (1, 8): (2, 6, 0), (1, 10): (0, 9, 0x1234),
+    replies = {(1, 5): (0, 1, 0), (1, 8): (2, 6, 0), (1, 10): (0, 9, 0x8034),
                (1, 15): (2, 12, 0), (2, 3): (0, 3, 0), (2, 5): (0, 4, 0),
-               (2, 8): (2, 7, 0xbeef), (2, 9): (0, 6, 0)}
+               (2, 8): (2, 7, 0xe0ef), (2, 9): (0, 6, 0)}
     expected = []
     sessions = [[0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 2, 0, 0, 2, 0], [0, 2, 0, 0, 2, 0, 2, 2, 0]]
     for session, actors in enumerate(sessions, 1):

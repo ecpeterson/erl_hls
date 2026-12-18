@@ -5,6 +5,7 @@ import domain;
 import domain_codes;
 import ingress as rectangles;
 import hls_fence;
+import hls_bits;
 import domain_frames as framing;
 
 // Lifecycle wire widths come from the compiled Erlang enum descriptors.
@@ -45,7 +46,10 @@ type Members = bits[FENCE_SIZE];
 type Actor = bits[@@FENCE_ACTOR_BITS@@];
 type Slot = bits[@@FENCE_SLOT_BITS@@];
 type Key = bits[@@FENCE_KEY_BITS@@];
+// A partial final byte occupies the high bits of that byte. Retain the
+// leading stream bits and restore the padding before serializing a reply.
 type Diagnostic = bits[@@FENCE_BITS@@];
+const DIAGNOSTIC_PADDING = axis::PAYLOAD_BITS - bit_count<Diagnostic>();
 
 // The arbiter grants one reply per edge. Only a refusal needs retained data.
 // Announced marks a lane whose first answer cannot be changed while draining.
@@ -115,7 +119,9 @@ fn collect(checks: Checks, port: Output, sender: Members, take: bool, retire: bo
     let (owed, finish) = hls_fence::progress(c.owed, c.announced, arrived, refused);
     update(next, i, Check { owed, announced: c.announced || finish, valid: (c.valid && !retire) || finish,
       refused: if finish { refused } else { c.refused },
-      diagnostic: if finish && refused { port.frame.payload as Diagnostic } else { c.diagnostic }, ..c })
+      diagnostic: if finish && refused {
+        hls_bits::to_stream(port.frame.payload)[DIAGNOSTIC_PADDING+:Diagnostic]
+      } else { c.diagnostic }, ..c })
   }(checks)
 }
 
@@ -124,7 +130,9 @@ fn summary(c: Check) -> axis::Frame {
   axis::Frame {
     header: axis::Header { op: if c.refused { FENCE_ERR } else { FENCE_OK }, txid: c.key as u8,
       payload_words: if c.refused { FENCE_WORDS } else { u8:0 }, flags: u8:0 },
-    payload: if c.refused { c.diagnostic as bits[axis::PAYLOAD_BITS] } else { bits[axis::PAYLOAD_BITS]:0 },
+    payload: if c.refused {
+      hls_bits::from_stream(c.diagnostic ++ zero!<bits[DIAGNOSTIC_PADDING]>())
+    } else { bits[axis::PAYLOAD_BITS]:0 },
   }
 }
 

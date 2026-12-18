@@ -134,7 +134,7 @@ The default is one outstanding check. Set `fence_capacity` at build time to rese
 
 Each selected member holds its local transaction number until its reply drains. An early refusal frees the representative's host call slot but leaves the remaining members' reservations and the collector occupied. Session replacement abandons the old answer and preserves outstanding obligations until drainage or incarnation change.
 
-Each collector stores one bit per member of the declared target, three flags, the representative index, host slot index, local transaction number and diagnostic payload. Indices use the width of their ranges. Each field has at least one bit. The two-member test target uses 26 bits per check, including a 16-bit diagnostic. These are source storage counts before synthesis.
+Each collector stores one bit per member of the declared target, three flags, the representative index, host slot index, local transaction number and diagnostic payload. Indices use the width of their ranges. Each field has at least one bit. The two-member test target uses 21 bits per check, including an 11-bit diagnostic. These are source storage counts before synthesis.
 
 A member must consume the status call before waiting for a later host release on this ingress. The member can retain its reply handle. Use `gen_server:send_request(Endpoint, hls_domain_fabric:fence_request(Bounds, {status}))` to keep the release producer runnable. A timeout cannot identify a failed member or establish that no work ran.
 

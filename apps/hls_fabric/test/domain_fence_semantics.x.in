@@ -40,7 +40,8 @@ fn check(s: stream::State, actor: u32, lo: u32, hi: u32) -> stream::State {
   issue(s, CHECK, actor, lo, hi, u32:0)
 }
 
-// Release only the named point through the same rectangle input as the check.
+// The final three bits of each 11-bit fault occupy bits 15..13 on the wire.
+// A point release and the corresponding refusal use that same encoding.
 fn release(s: stream::State, x: u32, reason: u32) -> stream::State {
   issue(s, RELEASE, x, x, x, reason)
 }
@@ -64,7 +65,7 @@ fn checked_calls() {
 
   // A refusal can retire the result early, but A still owes a reply.
   let first_9 = check(first_8, a, a, c);
-  let first_10 = release(first_9, c, u32:0x1234);
+  let first_10 = release(first_9, c, u32:0x8034);
   assert_eq(first_10.checks[u32:0].owed, u2:1);
   let first_11 = check(first_10, c, a, a);
   // C can check again while A drains. The attempt at an empty check now
@@ -91,7 +92,7 @@ fn checked_calls() {
   let left = check(next_5, a, a, a);
   let both = check(left, c, c, c);
   assert_eq((both.checks[u32:0].owed, both.checks[u32:1].owed), (u2:1, u2:2));
-  let right_first = release(both, c, u32:0xbeef);
+  let right_first = release(both, c, u32:0xe0ef);
   assert_eq(right_first.checks[u32:0].owed, u2:1);
   let done = release(right_first, a, u32:0);
   assert_eq((done.checks[u32:0].owed, done.checks[u32:1].owed), (u2:0, u2:0));

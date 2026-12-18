@@ -13,13 +13,13 @@
 %% One retained call holds its slot until a separate cast opens the gate.
 -record(cell, {caller = hls_type:zero() :: hls_gs:from()}).
 %% Zero requests success. Nonzero values simulate application refusal.
--record(release, {fault = hls_type:zero() :: hls_nums:u16()}).
+-record(release, {fault = hls_type:zero() :: hls_nums:uN(11)}).
 %% Leave this query pending until an explicit release.
 -record(status, {}).
 %% Every command succeeded.
 -record(installed, {}).
-%% The representative must preserve the whole diagnostic.
--record(refused, {fault = hls_type:zero() :: hls_nums:u16()}).
+%% The representative must preserve one full byte and the next three stream bits.
+-record(refused, {fault = hls_type:zero() :: hls_nums:uN(11)}).
 
 -doc "Start with no active check.".
 -spec init([]) -> {ok, idle, #cell{}}.
