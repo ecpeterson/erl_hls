@@ -9,11 +9,13 @@ other messages reach its enrolled endpoints from the same root.
 %% Logical selections.
 -export([rectangle/4, leaf/1, meet/2]).
 %% Multicast and barriers.
+-export([bind/2, withdraw/2, rebind/3, fence/2, reduce/3]).
 -export([broadcast/3, broadcast/4, submit/3, barrier/3]).
 %% Router lifecycle.
 -export([start_link/4, start_link/5, stop/1]).
 %% gen_server callbacks.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
+-export_type([binding/0, receipt/0, reduction/0]).
 -export_type([position/0, rectangle/0, selection/0, fabric_route/0]).
 
 %%%
@@ -48,8 +50,27 @@ other messages reach its enrolled endpoints from the same root.
 }.
 %% A marker is an inert multicast consumed after earlier work at each selected site.
 -type barrier() :: #{request := term(), reply := term(), marker => tuple()}.
+-doc "A native roster at a specific revision, tied to one concrete root.".
+-type binding() :: router_binding:binding().
+-record(receipt, {binding :: binding(), region :: selection()}).
+-doc "Evidence that the root forwarded this submission. It cannot certify application success.".
+-opaque receipt() :: #receipt{}.
+-doc """
+Project each site reply into a commutative monoid. Combine must be associative
+and commutative with the supplied identity. Both functions must be pure, bounded
+and nonblocking. Return {error, Reason} from the projection to fail the query.
+""".
+-type reduction() :: #{
+    request := term(),
+    identity := term(),
+    project := fun((position(), term()) -> {ok, term()} | {error, term()}),
+    combine := fun((term(), term()) -> term())
+}.
+%% Native branches can carry an exact capability instead of a discovery module.
+-type target() :: module() | {bound, binding()}.
 %% Each node owns its downstream send order and its outstanding subtree calls.
 -record(state, {
+    extent :: rectangle(),
     children :: children(),
     fabric :: #{atom() => fabric_route()},
     pending = #{} :: router_barrier:pending()
@@ -83,6 +104,100 @@ meet(
 %%% Public functions
 %%%
 
+-doc """
+Bind this process's commissioned local footprint to one root PID. Omitted coordinates are
+holes. Every listed site must have a distinct live endpoint. The caller owns the binding
+and its revisions. Keep it alive until the last receipt has been fenced.
+""".
+-spec bind(pid(), #{position() => pid()}) -> {ok, binding()} | {error, term()}.
+bind(Root, Members) when node(Root) =:= node() ->
+    case call_root(Root, extent) of
+        {ok, Extent} -> router_binding:open(Root, Extent, Members);
+        Error -> Error
+    end.
+
+-doc """
+Close a dead member to new submissions while its successor is prepared.
+The owner calls this on DOWN using its current binding. Already forwarded
+work can have partial effects. Other selections keep their original order.
+""".
+-spec withdraw(binding(), position()) -> ok | {error, term()}.
+withdraw(Binding, Site) ->
+    router_binding:withdraw(Binding, Site).
+
+-doc """
+Publish one ready endpoint for future work after its predecessor has died. Only the
+binder may update its latest revision. Do any asynchronous preparation before calling.
+Earlier bindings remain usable on disjoint selections. No queued message is redirected.
+""".
+-spec rebind(binding(), position(), pid()) -> {ok, binding()} | {error, term()}.
+rebind(Binding, Site, Pid) when is_pid(Pid) ->
+    router_binding:replace(Binding, Site, Pid).
+
+-doc """
+Check an application reply over the exact union of the named submissions. Receipts
+from one binding can be handed to another caller. Overlap counts once. A successful
+check covers at least these submissions and may include intervening traffic.
+An error cannot undo work already admitted. An empty list has no obligations.
+""".
+-spec fence([receipt()], #{request := term(), reply := term()}) ->
+    ok | {error, {uncertain, term()}}.
+fence([], _) ->
+    ok;
+fence([#receipt{binding = Binding} | _] = Receipts, #{request := Request, reply := Expected}) ->
+    Regions = [Region || #receipt{binding = B, region = Region} <- Receipts, B =:= Binding],
+    Check = #{
+        request => Request,
+        identity => ok,
+        project => fun(_, Reply) ->
+            case Reply of
+                {error, Reason} -> {error, Reason};
+                Expected -> {ok, ok};
+                _ -> {error, {unexpected_reply, Reply}}
+            end
+        end,
+        combine => fun(ok, ok) -> ok end
+    },
+    case length(Regions) =:= length(Receipts) of
+        false ->
+            {error, {uncertain, mixed_bindings}};
+        true ->
+            case query(Regions, Binding, Check) of
+                {ok, ok} -> ok;
+                {error, Why} -> {error, {uncertain, Why}}
+            end
+    end.
+
+-doc """
+Query every bound member once. Return the identity for a hole-only selection.
+Contributions may arrive in any order. An idle member must reply explicitly.
+A failed or missing member prevents success. The sample is not an atomic snapshot.
+""".
+-spec reduce(selection(), binding(), reduction()) -> {ok, term()} | {error, term()}.
+reduce(Region, Binding, Reduction) ->
+    query([Region], Binding, Reduction).
+
+%% The same root and child senders order the query behind the covered broadcasts.
+-spec query([selection()], binding(), reduction()) -> {ok, term()} | {error, term()}.
+query(
+    Regions, Binding, Plan = #{request := _, identity := _, project := Project, combine := Merge}
+) when
+    is_function(Project, 2), is_function(Merge, 2)
+->
+    case router_binding:check(Binding, Regions) of
+        ok -> call_root(router_binding:root(Binding), {reduce, Regions, Binding, Plan});
+        Error -> Error
+    end.
+
+%% A timeout or root exit can follow partial delivery. Never retry by name.
+-spec call_root(pid(), term()) -> ok | {ok, term()} | {error, term()}.
+call_root(Root, Request) ->
+    try
+        gen_server:call(Root, Request)
+    catch
+        exit:Reason -> {error, {root, Reason}}
+    end.
+
 -doc "Broadcast Message to all instances of Target which lie within Rectangle.".
 -spec broadcast(selection(), atom(), any()) -> ok.
 broadcast(Rectangle, Target, Message) ->
@@ -90,11 +205,35 @@ broadcast(Rectangle, Target, Message) ->
 
 -doc "Broadcast through the specified router PID or registered name.".
 -spec broadcast(pid() | atom(), selection(), atom(), any()) -> ok.
-broadcast(PID, Rectangle, Target, Message) ->
+broadcast(PID, Rectangle, Target, Message) when is_atom(Target) ->
+    enqueue(PID, Rectangle, Target, Message).
+
+%% Only the admitted tree walk can forward a bound cast to a child router.
+-spec enqueue(pid() | atom(), selection(), target(), term()) -> ok.
+enqueue(PID, Rectangle, Target, Message) ->
     gen_server:cast(PID, {broadcast, Rectangle, Target, Message}).
 
--doc "Submit a typed cast. A managed port can reject it, for example when busy or stale. A native root returns ok after forwarding; its quadtree has no admission receipt. Use the application barrier to wait for processing.".
--spec submit(rectangle(), module(), tuple()) -> ok | {error, term()}.
+-doc """
+Submit a typed cast. A managed module reports transport admission. An ordinary
+native module reports root forwarding. A bound native submission returns a
+transferable receipt after forwarding. A stale selection rejected before issue
+cannot have run. Failure after forwarding may leave a partially delivered cast.
+""".
+-spec submit
+    (selection(), binding(), tuple()) ->
+        {ok, receipt()} | {error, {rejected | uncertain, term()}};
+    (selection(), module(), tuple()) -> ok | {error, term()}.
+submit(Region, Binding, Message) when not is_atom(Binding) ->
+    case router_binding:check(Binding, [Region]) of
+        ok ->
+            Root = router_binding:root(Binding),
+            case call_root(Root, {broadcast, Region, {bound, Binding}, Message}) of
+                ok -> {ok, #receipt{binding = Binding, region = Region}};
+                {error, Why} -> {error, {uncertain, Why}}
+            end;
+        {error, Why} ->
+            {error, {rejected, Why}}
+    end;
 submit(Rectangle, Target, Message) ->
     gen_server:call(router, {broadcast, Rectangle, Target, Message}).
 
@@ -184,7 +323,7 @@ init([Base = #rectangle{x0 = X0, y0 = Y0, x1 = X1, y1 = Y1}, Fabric]) ->
          || Subrectangle <- Subrectangles
         },
 
-    {ok, #state{children = Subrouters, fabric = Fabric}}.
+    {ok, #state{extent = Base, children = Subrouters, fabric = Fabric}}.
 
 -doc "The node owns no external resources that require cleanup.".
 -spec terminate(term(), state()) -> ok.
@@ -198,12 +337,27 @@ code_change(_OldVsn, State, _Extra) ->
 
 -doc "Handle checked rectangle submissions and barriers without blocking further sends.".
 -spec handle_call(
-    {broadcast, selection(), module(), tuple()}
+    extent
+    | {reduce, [selection()], binding(), reduction()}
+    | {broadcast, selection(), target(), tuple()}
     | {barrier, selection(), module(), barrier()},
     gen_server:from(),
     state()
 ) ->
-    {reply, ok | {error, term()}, state()} | {noreply, state()}.
+    {reply, ok | {ok, term()} | {error, term()}, state()} | {noreply, state()}.
+%% Validate the commissioning footprint against this concrete router.
+handle_call(extent, _, State) ->
+    {reply, {ok, State#state.extent}, State};
+%% Reserve reply aliases and return to the mailbox before any child must answer.
+handle_call({reduce, Regions, Binding, Plan}, From, State) ->
+    Children = State#state.children,
+    case queries(Regions, Binding, Plan, Children) of
+        {error, _} = Error ->
+            {reply, Error, State};
+        Calls ->
+            Pending = router_barrier:reduce(From, Calls, Plan, State#state.pending),
+            {noreply, State#state{pending = Pending}}
+    end;
 %% A managed port returns its admission result, including a schema rejection.
 handle_call({broadcast, Rect, Target, Message}, From, State = #state{fabric = Fabric}) when
     is_map_key(Target, Fabric)
@@ -246,37 +400,64 @@ handle_info(Message, State = #state{pending = Pending}) ->
     {noreply, State#state{pending = router_barrier:receive_reply(Message, Pending)}}.
 
 %% All commands for a hardware bank pass through this sender in submission order.
--spec forward(selection(), module(), term(), state()) -> ok | {error, term()}.
+-spec forward(selection(), target(), term(), state()) -> ok | {error, term()}.
 forward(Rect, Target, Message, #state{fabric = Fabric}) when is_map_key(Target, Fabric) ->
     #{sites := Sites} = maps:get(Target, Fabric),
     lists:foreach(
-        fun({Site, Pid}) -> deliver(Target, Site, Pid, Message) end, members(Rect, Sites)
+        fun({Site, Pid}) -> deliver(Target, Site, Pid, Message) end,
+        members(Rect, Sites)
     );
 %% Native targets retain per-leaf sender order.
 forward(Rect, Target, Message, #state{children = Children}) ->
     lists:foreach(
         fun
-            ({branch, Pid}) -> broadcast(Pid, Rect, Target, Message);
+            ({branch, Pid}) -> enqueue(Pid, Rect, Target, Message);
+            ({_, lost}) -> ok;
             ({Site, Pid}) -> deliver(Target, Site, Pid, Message)
         end,
-        destinations(Rect, Target, Children)
+        destinations([Rect], Target, Children)
     ).
 
-%% Child routers and occupied sites intersecting this broadcast or barrier.
--spec destinations(selection(), module(), children()) -> [{branch | position(), pid()}].
-destinations(Rect, Target, Children) ->
+%% A branch is visited once even where several receipt rectangles overlap.
+-spec destinations([selection()], target(), children()) ->
+    [{branch | position(), pid() | lost}].
+destinations(Regions, Target, Children) ->
     lists:filtermap(
         fun
             ({_, {pid, Pid}}) ->
                 {true, {branch, Pid}};
             ({#rectangle{x0 = X, y0 = Y}, endpoint}) ->
-                case Target:whereis({X, Y}) of
+                Site = {X, Y},
+                case resolve(Target, Site) of
                     undefined -> false;
-                    Pid -> {true, {{X, Y}, Pid}}
+                    Pid -> {true, {Site, Pid}}
                 end
         end,
-        [{Box, Child} || Box := Child <- Children, meet(Rect, Box)]
+        [{Box, Child} || Box := Child <- Children, lists:any(fun(R) -> meet(R, Box) end, Regions)]
     ).
+
+%% A retired member cannot be rediscovered by name or answer its old receipt.
+-spec resolve(target(), position()) -> pid() | undefined | lost.
+resolve({bound, Binding}, Site) -> router_binding:lookup(Binding, Site);
+resolve(Target, Site) -> Target:whereis(Site).
+
+%% Missing members invalidate a query. A forwarded cast may already have reached siblings.
+-spec queries([selection()], binding(), reduction(), children()) ->
+    [router_barrier:call()] | {error, term()}.
+queries(Regions, Binding, Plan = #{request := Request}, Children) ->
+    Members = destinations(Regions, {bound, Binding}, Children),
+    case lists:keyfind(lost, 2, Members) of
+        {Site, lost} ->
+            {error, {lost, Site}};
+        false ->
+            [
+                case Key of
+                    branch -> {Pid, {reduce, Regions, Binding, Plan}, branch};
+                    _ -> {Pid, Request, {member, Key}}
+                end
+             || {Key, Pid} <- Members
+            ]
+    end.
 
 %% Hardware consumes one marker per selected site. Native calls return one receipt per subtree.
 -spec barrier_calls(selection(), module(), barrier(), state()) -> [router_barrier:call()].
@@ -298,11 +479,13 @@ barrier_calls(Rect, Target, #{request := Req, reply := Reply} = Barrier, #state{
             branch -> {Pid, {barrier, Rect, Target, Barrier}, ok};
             _ -> {Pid, Req, Reply}
         end
-     || {Site, Pid} <- destinations(Rect, Target, Children)
+     || {Site, Pid} <- destinations([Rect], Target, Children)
     ].
 
 %% Preserve target-specific host delivery at a quadtree leaf.
--spec deliver(module(), position(), pid(), term()) -> ok.
+-spec deliver(target(), position(), pid(), term()) -> ok.
+deliver({bound, _}, _, Pid, Message) ->
+    gen_server:cast(Pid, Message);
 deliver(Target, Site, Pid, Message) ->
     case erlang:function_exported(Target, deliver, 3) of
         true -> Target:deliver(Site, Pid, Message);
