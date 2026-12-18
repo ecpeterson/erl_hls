@@ -30,6 +30,92 @@ frontier_drains_before_successor_test() ->
         ?assertNotEqual(Endpoint, Successor)
     end).
 
+%% Even immediate services need one wire slot per representative. A release
+%% cast can cross while the typed result is still outstanding.
+-spec rectangle_fence_test() -> ok.
+rectangle_fence_test() ->
+    I = #{actors := #{worker := Binding}} = interface(),
+    Contract = maps:remove(pending_calls, maps:get(contract, Binding)),
+    Address = #{target => 0, x => 0, y => 0, fence => {4,8}},
+    Worker = Binding#{ingress => #{sample => Address}, contract := Contract#{casts := [answer]}},
+    Peer = Worker#{index := 4, ingress := #{sample => Address#{x := 1, y := 2}}},
+    Bank = I#{actors := #{worker => Worker, peer => Peer}},
+    with_transport(Bank, #{}, fun(Backend, Management, App) ->
+        {ok,_} = hls_domain_fabric:attach(Backend,self()),
+        {ok,#{actors := #{worker := E, peer := P}}} = status(Backend,Management,ready,1,0),
+        ?assertEqual(#{sample => Address}, hls_domain_fabric:fence_addresses(E)),
+        ?assertEqual(#{answer => #{}}, hls_domain_fabric:cast_addresses(E)),
+        Bounds = {1,2,3,7},
+        Check = gen_server:send_request(E, hls_domain_fabric:fence_request(Bounds, {sample, 5})),
+        {_,<<41:64/little,1:64/little,3:32/little,R:32/little,4:32/little,0:32/little,
+             1:16/little,2:16/little,3:16/little,7:16/little,_/binary>>} = sent(App,2),
+        deliver(Backend,{0,1},2,response(1,1,R,0,<<>>)),
+        ?assertEqual({error,busy}, gen_server:call(E,{sample,3})),
+        ok = reject_busy(Backend,App,P,2,1,{sample,3}),
+        ok = reject_busy(Backend,App,P,3,4,hls_domain_fabric:fence_request(Bounds,{sample,4})),
+        ?assertMatch(#{pending := 1, rejected := 2}, hls_domain_fabric:info(Backend)),
+        Release = gen_server:send_request(E, {'$hls_domain_cast', {answer,3}}),
+        {_,<<_:160,C:32/little,0:32/little,255:32/little,_/binary>>} = sent(App,2),
+        deliver(Backend,{0,1},2,response(4,1,C,0,<<>>)),
+        ?assertEqual({reply,ok}, gen_server:receive_response(Release,1000)),
+        ?assertEqual(timeout, gen_server:wait_response(Check,0)),
+        deliver(Backend,{0,1},3,response(5,1,R,16#02000001,<<6:3,0:29>>)),
+        ?assertEqual({reply,{answer,6}}, gen_server:receive_response(Check,1000)),
+        ?assertMatch(#{pending := 0}, hls_domain_fabric:info(Backend))
+    end).
+
+%% Simulate a pre-admission denial on another member. The backend cannot
+%% infer that its otherwise free slot was reserved inside the bank.
+-spec reject_busy(pid(), pid(), pid(), pos_integer(), 1 | 4, tuple()) -> ok.
+reject_busy(Backend, App, Peer, Sequence, Kind, Command) ->
+    Id = gen_server:send_request(Peer, Command),
+    {_, <<_:128,4:32/little,R:32/little,Kind:32/little,0:32/little,_/binary>>} = sent(App,2),
+    Denied = <<41:64/little,Sequence:32/little,1:64/little,4:32/little,R:32/little,
+               3:32/little,0:32/little,0:32/little>>,
+    deliver(Backend,{0,1},2,Denied),
+    ?assertEqual({reply,{error,busy}}, gen_server:receive_response(Id,1000)).
+
+%% A timed out observer cannot make its slot available. The backend still
+%% owns the frame until the reply is drained or the incarnation retires.
+-spec fence_retirement_test() -> ok.
+fence_retirement_test() ->
+    I = #{actors := #{worker := Worker = #{contract := Contract}}} = interface(),
+    Address = #{target => 0, x => 0, y => 0, fence => {4,8}},
+    Binding = Worker#{ingress => #{sample => Address}, contract := Contract#{pending_calls := 2}},
+    with_transport(I#{actors := #{worker => Binding}}, #{}, fun(Backend, Management, App) ->
+        {ok,_} = hls_domain_fabric:attach(Backend,self()),
+        {ok,#{actors := #{worker := E}}} = status(Backend,Management,ready,1,0),
+        Command = hls_domain_fabric:fence_request({0,0,3,7},{sample,5}),
+        Abandoned = gen_server:send_request(E, Command),
+        {_,<<_:160,R:32/little,4:32/little,_/binary>>} = sent(App,2),
+        deliver(Backend,{0,1},2,response(1,1,R,0,<<>>)),
+        ?assertEqual(timeout, gen_server:receive_response(Abandoned,0)),
+        Next = gen_server:send_request(E, Command),
+        {_,<<_:160,R2:32/little,4:32/little,1:32/little,_/binary>>} = sent(App,2),
+        ?assertNotEqual(R,R2),
+        ?assertEqual({error,busy}, gen_server:call(E, Command)),
+        ?assertMatch(#{pending := 2}, hls_domain_fabric:info(Backend)),
+        deliver(Backend,{0,1},3,response(2,1,R,16#02000001,<<2:3,0:29>>)),
+        deliver(Backend,{0,1},2,response(3,1,R2,0,<<>>)),
+        ?assertMatch({ok,#{state := #domain_state{phase=failed}}},
+            status(Backend,Management,failed,1,3)),
+        ?assertMatch({error,{{hls_actor_failure,3,_},E}}, gen_server:receive_response(Next,1000))
+    end).
+
+%% An endpoint without the capability must reject before any application write.
+-spec no_fence_test() -> ok.
+no_fence_test() ->
+    I = #{actors := #{worker := Binding}} = interface(),
+    Worker = Binding#{contract := #{calls => #{}, casts => [sample]}},
+    with_transport(I#{actors := #{worker => Worker}}, #{}, fun(Backend, Management, App) ->
+        {ok,_} = hls_domain_fabric:attach(Backend,self()),
+        {ok,#{actors := #{worker := Endpoint}}} = status(Backend,Management,ready,1,0),
+        ?assertEqual(#{}, hls_domain_fabric:fence_addresses(Endpoint)),
+        ?assertEqual({error,{unsupported_rectangle_fence,sample}},
+            hls_domain_fabric:fence_rectangle(Endpoint,{0,0,0,0},{sample,3})),
+        receive {wire, App, _, _, _} -> error(unexpected_io) after 0 -> ok end
+    end).
+
 %% A replacement chooses a new observer. The last old effect still precedes DOWN.
 -spec deferred_recipient_replacement_test() -> ok.
 deferred_recipient_replacement_test() ->

@@ -10,7 +10,8 @@
     target := 0..3,
     x := hls_nums:u16(),
     y := hls_nums:u16(),
-    rectangle => {pos_integer(), pos_integer()}
+    rectangle => {pos_integer(), pos_integer()},
+    fence => {pos_integer(), pos_integer()}
 }.
 %% Retained runtime schema plus statically allocated caller storage and ingress wiring.
 -type actor() :: #{
@@ -38,6 +39,7 @@
     actors := #{term() => actor()},
     call_slots := pos_integer(),
     streams := [stream()],
+    fence => hls_domain_fence:plan(),
     management_route := {0, 0},
     application_route := {0, 1}
 }.
@@ -255,7 +257,8 @@ emit_mode(
     RectangleWords = [
         11 + (Bits + 31) div 32
      || #{ingress := Ingress, schemas := Schemas} <- maps:values(Actors),
-        {Tag, #{rectangle := _}} <- maps:to_list(Ingress),
+        {Tag, Address} <- maps:to_list(Ingress),
+        is_map_key(rectangle, Address) orelse is_map_key(fence, Address),
         #{width := Bits} <- [maps:get(Tag, Schemas)]
     ],
     PacketWords = max(
@@ -278,7 +281,7 @@ emit_mode(
     ],
     Text = xls_template:render(
         Template,
-        Widths ++
+        Widths ++ hls_domain_fence:bindings(Stream) ++
             [
                 {<<"@@PACKET_BITS@@">>, integer_to_binary(PacketWords * 32)},
                 {<<"@@SUPERVISED@@">>, atom_to_list(Supervised)},
@@ -334,7 +337,7 @@ emit_mode(
             )
         },
         state_bit_budget => 4 * (PacketWords + 2) * 32 + Slots * 34 + 512 + 65 +
-            512,
+            512 + hls_domain_fence:storage(Stream, Words),
         supervision =>
             case Supervised of
                 true -> local;
@@ -418,18 +421,29 @@ commands(Actors) ->
     ]),
     [Cases, "{zero!<Command>()}"].
 
-%% Only cast-compatible groups accept extended bounds; point packets retain their ABI.
+%% Extended bounds require a declared cast group or a checked caller binding.
 -spec command_kind(0 | 1, address()) -> iodata().
-command_kind(0, #{rectangle := {W, H}}) ->
+command_kind(0, #{rectangle := Shape}) ->
+    rectangle_kind(0, "(kind == u32:2 || kind == u32:3)", Shape);
+command_kind(1, #{fence := Shape}) ->
+    rectangle_kind(1, "kind == u32:4", Shape);
+command_kind(K, _) ->
+    ["kind == u32:", n(K)].
+
+%% Bounds are checked before the shared physical decoder sees the command.
+-spec rectangle_kind(0 | 1, string(), {pos_integer(), pos_integer()}) -> iodata().
+rectangle_kind(Point, Extended, {W, H}) ->
     [
-        "(kind == u32:0 || ((kind == u32:2 || kind == u32:3) && x0 <= x1 && y0 <= y1 && x1 as u32 < u32:",
+        "(kind == u32:",
+        n(Point),
+        " || (",
+        Extended,
+        " && x0 <= x1 && y0 <= y1 && x1 as u32 < u32:",
         n(W),
         " && y1 as u32 < u32:",
         n(H),
         "))"
-    ];
-command_kind(K, _) ->
-    ["kind == u32:", n(K)].
+    ].
 
 %% Payload selection follows a work-conserving grant over source availability bits.
 -spec output_select([stream()]) -> iodata().

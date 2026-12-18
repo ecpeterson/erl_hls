@@ -59,3 +59,36 @@ site(Owner) ->
         stop -> ok;
         Message -> Owner ! {self(), Message}, site(Owner)
     end.
+
+%% A single translated call covers a sparse range, including a selected hole.
+%% Hold that call while a later command through the same root makes progress.
+-spec checked_rectangle_test() -> ok.
+checked_rectangle_test() ->
+    Owner = self(),
+    Bank = spawn_link(fun() -> site(Owner) end),
+    Route = #{sites => [{{0, 0}, Bank}, {{2, 0}, Bank}], casts => [write, marker], extent => {0, 0, 2, 0},
+              request => fun(B, M, Mode) -> {Bank, {Mode, B, M}, ok} end,
+              checks => #{status => fun(B, M, R) -> {Bank, {checked, B, M}, R} end}},
+    {ok, Root} = router:start_link(0, 0, 2, 0, #{?MODULE => Route}),
+    try
+        Query = #{request => {status}, reply => installed, checked => true},
+        Ref = gen_server:send_request(Root, {barrier, router:rectangle(1,0,4,2), ?MODULE, Query}),
+        Held = receive {Bank, {'$gen_call', F, {checked,{1,0,2,0},{status}}}} -> F
+               after 1000 -> error(no_check) end,
+        %% A hole-only inert marker can complete locally while the port is held.
+        Empty = #{request => {sync}, reply => ok, marker => {marker}},
+        EmptyRef = gen_server:send_request(Root, {barrier, router:rectangle(1,0,1,0), ?MODULE, Empty}),
+        {reply,ok} = gen_server:receive_response(EmptyRef,1000),
+        Next = gen_server:send_request(Root, {broadcast, all, ?MODULE, {write}}),
+        receive
+            {Bank, {'$gen_call', Release, {admitted,{0,0,2,0},{write}}}} ->
+                gen_server:reply(Release, ok)
+        after 1000 -> error(blocked) end,
+        {reply,ok} = gen_server:receive_response(Next,1000),
+        gen_server:reply(Held, {err, late}),
+        {reply,{error,{unexpected_reply,{err,late}}}} = gen_server:receive_response(Ref,1000),
+        ok = router:barrier(router:rectangle(4,0,5,0),?MODULE,Query)
+    after
+        router:stop(Root),
+        Bank ! stop
+    end.

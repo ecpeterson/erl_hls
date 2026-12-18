@@ -43,6 +43,28 @@ rectangle_cast_test() ->
         B <- [{0,0,4,7}, {0,0,3,8}, {-1,0,3,7}, {3,2,2,2}, {1,2,1,1}]],
     ?assertError({unsupported_rectangle_cast, trigger}, Encode(actor(), {0,0,0,0})).
 
+%% The representative need not be inside the bounds. Its call slot and
+%% the allowed reply family survive adding the rectangle to a point call.
+-spec rectangle_fence_test() -> ok.
+rectangle_fence_test() ->
+    Base = #{contract := Contract} = actor(),
+    Address = #{target => 0, x => 0, y => 0, fence => {4,8}},
+    Actor = Base#{ingress => #{sample => Address}, contract := Contract#{pending_calls := 2}},
+    Encode = fun(Bounds) ->
+        hls_domain_wire:request(Actor, {fence, Bounds}, {sample, 5}, 41, 17, 23, 1)
+    end,
+    {<<41:64/little,17:64/little,3:32/little,23:32/little,4:32/little,1:32/little,
+       1:16/little,2:16/little,3:16/little,7:16/little,H:32/little,P/binary>>, [answer]} =
+        Encode({1,2,3,7}),
+    ?assertEqual({sample, 1, {sample, 5}}, hls_domain_wire:message(Actor, H, P)),
+    [?assertError({invalid_rectangle, B}, Encode(B)) ||
+        B <- [{0,0,4,7}, {0,0,3,8}, {-1,0,3,7}, {3,2,2,2}, {1,2,1,1}]],
+    Cast = Actor#{ingress := #{trigger => #{rectangle => {4,8}}}},
+    ?assertError({unsupported_rectangle_fence, trigger},
+        hls_domain_wire:request(Cast, {fence, {0,0,0,0}}, {trigger, 1}, 41, 1, 1, 0)),
+    ?assertException(error, _,
+        hls_domain_wire:request(Actor, {fence, {0,0,0,0}}, {sample, 1}, 41, 1, 1, 2)).
+
 %% Assert the established axis header byte order independently of the decoder.
 -spec canonical_header_test() -> ok.
 canonical_header_test() ->

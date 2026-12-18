@@ -1,0 +1,53 @@
+-module(hls_domain_fence_fixture).
+-moduledoc "A sparse checked target and an independent point recipient of the same call.".
+-behaviour(hls_statem).
+-compile({parse_transform, hls_pack}).
+-export([init/1, idle/3, waiting/3, topology/0]).
+-hls_data(cell).
+-hls_pending_calls(1).
+-hls_phases([idle, waiting]).
+-hls_tags([release, status, installed, refused]).
+-hls_mailbox_capacity(2).
+-hls_replies([{status, [installed, refused]}]).
+
+%% One retained call holds its slot until a separate cast opens the gate.
+-record(cell, {caller = hls_type:zero() :: hls_gs:from()}).
+%% Zero requests success. Nonzero values simulate application refusal.
+-record(release, {fault = hls_type:zero() :: hls_nums:u16()}).
+%% Leave this query pending until an explicit release.
+-record(status, {}).
+%% Every command succeeded.
+-record(installed, {}).
+%% The representative must preserve the whole diagnostic.
+-record(refused, {fault = hls_type:zero() :: hls_nums:u16()}).
+
+-doc "Start with no active check.".
+-spec init([]) -> {ok, idle, #cell{}}.
+init([]) -> {ok, idle, #cell{}}.
+
+-doc "A retained call makes slot contention independent of wire speed.".
+-spec idle(enter, hls_statem:phase(), #cell{}) -> hls_statem:enter_result(#cell{});
+    ({call, hls_gs:from()}, #status{}, #cell{}) -> hls_statem:call_result(#cell{}).
+idle(enter, _, Cell) -> {Cell, []};
+idle({call, From}, #status{}, Cell) -> {waiting, Cell#cell{caller = From}, consume}.
+
+-doc "Issue exactly one typed response to the held caller.".
+-spec waiting(enter, hls_statem:phase(), #cell{}) -> hls_statem:enter_result(#cell{});
+    (cast, #release{}, #cell{}) -> hls_statem:cast_result(#cell{}).
+waiting(enter, _, Cell) -> {Cell, []};
+waiting(cast, #release{fault = 0}, Cell) ->
+    {idle, Cell, consume, [{reply, Cell#cell.caller, #installed{}}]};
+waiting(cast, #release{fault = Code}, Cell) ->
+    {idle, Cell, consume, [{reply, Cell#cell.caller, #refused{fault = Code}}]}.
+
+-doc "Only the named pair should gain checked rectangle admission.".
+-spec topology() -> map().
+topology() ->
+    #{version => 1, actors => #{a => ?MODULE, b => ?MODULE, c => ?MODULE},
+      families => #{}, route_relations => [], startup => [],
+      ingresses => [{commands, {rectangle, [3, 1]}, [
+          {single, [release, status], [{actor, b, {at, [1, 0]}}]},
+          {pair, [release, status], [{actor, a, {at, [0, 0]}}, {actor, c, {at, [2, 0]}}]}
+      ]}],
+      externals => [{replies, out, [installed, refused]}],
+      routes => [{{Id, reply}, [{external, replies}]} || Id <- [a, b, c]]}.

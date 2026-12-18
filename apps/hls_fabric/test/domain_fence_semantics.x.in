@@ -1,0 +1,82 @@
+// Each transaction traverses the public pins. The driver checks every emitted word.
+import domain_stream as stream;
+import domain_frames as framing;
+import domain_test;
+
+const POINT = u32:1;
+const RELEASE = u32:2;
+const CHECK = u32:4;
+
+// Space each request far enough apart to drain both admission and a possible
+// reply. Only the release cast can complete the source actor's pending call.
+fn issue(initial: stream::State, kind: u32, actor: u32, lo: u32, hi: u32, fault: u32) -> stream::State {
+  let point = kind == POINT;
+  let release = kind == RELEASE;
+  let tag = if release { u8:@@RELEASE@@ } else { u8:@@STATUS@@ };
+  let inner = framing::header(u32:0, tag, release as u8);
+  let slot = if release { u32:255 } else { u32:0 };
+  let length = if point { u8:9 } else { u8:11 + release as u8 };
+  let id = initial.last_request + u32:1;
+  let words = u32[14]:[1, framing::header(u32:0, u8:2, length), initial.session as u32,
+    0, 1, 0, actor, id, kind, slot, if point { inner } else { lo }, hi, inner, fault];
+  let done = for (i, s): (u32, stream::State) in u32:0..u32:48 {
+    let last = length as u32 + u32:1;
+    let step = stream::tick(s, stream::Inputs {
+      application_valid:i <= last, application_word:words[i % u32:14], application_last:i == last,
+      management_output_ready:true, application_output_ready:true, ..zero!<stream::Inputs>() });
+    let observed = step.output;
+    assert_eq(i > last || observed.application_ready, true);
+    if observed.application_output_valid {
+      trace_fmt!("WORD {:x} {:x} {:x} {:x}", s.session, id, observed.application_output_word, observed.application_output_last);
+    } else { () };
+    step.state
+  }(initial);
+  assert_eq((done.last_request, done.application_tx_valid, done.fault), (id, false, false));
+  done
+}
+
+// Select one or both members of the pair. Its representative may lie outside.
+fn check(s: stream::State, actor: u32, lo: u32, hi: u32) -> stream::State {
+  issue(s, CHECK, actor, lo, hi, u32:0)
+}
+
+// Release only the named point through the same rectangle input as the check.
+fn release(s: stream::State, x: u32, reason: u32) -> stream::State {
+  issue(s, RELEASE, x, x, x, reason)
+}
+
+#[test]
+fn checked_calls() {
+  let a = u32:0;
+  let c = u32:2;
+  let first_1 = check(domain_test::activate(), a, a, c);
+  assert_eq(first_1.check.ports.owed, u3:5);
+  let first_2 = issue(first_1, POINT, c, c, c, u32:0);
+  let first_3 = check(first_2, c, c, c);
+  let first_4 = release(first_3, a, u32:0);
+  assert_eq(first_4.check.ports.owed, u3:4);
+  let first_5 = release(first_4, c, u32:0);
+
+  // Invert the conflict. A live point slot at C precludes opening the batch at A.
+  let first_6 = issue(first_5, POINT, c, c, c, u32:0);
+  let first_7 = check(first_6, a, c, c);
+  let first_8 = release(first_7, c, u32:0);
+
+  // A refusal can retire the result early, but A still owes a reply.
+  let first_9 = check(first_8, a, a, c);
+  let first_10 = release(first_9, c, u32:0x1234);
+  assert_eq(first_10.check.ports.owed, u3:1);
+  let first_11 = check(first_10, c, c, c);
+  let first_12 = release(first_11, a, u32:0);
+
+  // Changing sessions abandons the observer. Drain C before reusing its slot.
+  let first_13 = check(first_12, a, c, c);
+  let reset = stream::tick(first_13, stream::Inputs {
+    transport_reset:true, transport_session:u64:2, ..zero!<stream::Inputs>() }).state;
+  let next_1 = check(reset, a, c, c);
+  let next_2 = release(next_1, c, u32:0);
+  let next_3 = check(next_2, a, u32:1, u32:1);
+  let next_4 = check(next_3, a, c, c);
+  let next_5 = release(next_4, c, u32:0);
+  assert_eq(next_5.check.ports.owed, u3:0);
+}

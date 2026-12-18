@@ -43,12 +43,76 @@ def simulate(xls: Path, stage: Path, bundle: Path) -> None:
         source = source.replace(f'@@HOST{index}@@', str(host['offset']))
     bench = stage / 'rectangle_progress.x'
     bench.write_text(source)
+    interpret(xls, stage, bundle, bench)
+
+
+def interpret(xls: Path, stage: Path, bundle: Path, bench: Path) -> None:
+    """Use the declared bundle imports plus the shared public activation test helper."""
     unit, = json.loads((bundle / 'source-build.json').read_text())['units']
-    imports = ':'.join(str(bundle / directory) for directory in unit['dslx_path'])
+    imports = ':'.join([str(FIXTURES), *(str(bundle / directory) for directory in unit['dslx_path'])])
     run([xls / 'interpreter_main', '--evaluator=dslx-interpreter', '--compare=none',
          f'--output_results_proto={stage / "release.trace.textproto"}',
          '--warnings_as_errors=false', f'--dslx_path={imports}',
          f'--dslx_stdlib_path={xls}/xls/dslx/stdlib', bench], stage, 'simulate')
+
+
+def checked_calls(xls: Path, stage: Path) -> dict:
+    """Check the generated collector against retained calls, rejection and observer loss."""
+    stage.mkdir()
+    source = FIXTURES / 'hls_domain_fence_fixture.erl'
+    expression = ('[Source,Output]=init:get_plain_arguments(),'
+                  'hls_protocol_domain:write_stream(#{sources=>[{Source,[]}],'
+                  'topology=>{hls_domain_fence_fixture,topology,[]},'
+                  'actor_limit=>3,control=>rectangle},Output,'
+                  '#{rectangle_fence=>{pair,status,installed,refused}}),'
+                  '#{actors:=#{a:=#{index:=0,schemas:=Schemas},c:=#{index:=2}}}='
+                  'hls_domain_wire:load(filename:join(Output,"domain/interface.etf")),'
+                  'Tags=maps:map(fun(_,#{selector:=I})->I end,Schemas),'
+                  'io:put_chars(json:encode(Tags)),halt().')
+    bundle = stage / 'source'
+    run(['erl', '+S', '2:2', '-noshell', '-eval', expression, '-extra', source, bundle],
+        stage, 'emit', stage / 'interface.json', env=erlang_environment('test'))
+    tags = json.loads((stage / 'interface.json').read_text())
+    program = (FIXTURES / 'domain_fence_semantics.x.in').read_text()
+    for name, value in tags.items():
+        program = program.replace(f'@@{name.upper()}@@', str(value))
+    bench = stage / 'domain_fence_semantics.x'
+    bench.write_text(program)
+    interpret(xls, stage, bundle, bench)
+    return check_responses(stage / 'release.trace.textproto', tags)
+
+
+def check_responses(trace: Path, tags: dict) -> dict:
+    """Match all ACKs and typed replies at TLAST, including which release caused each reply."""
+    actual, words = [], []
+    for session, during, word, last in trace_rows(trace, 'WORD'):
+        words.append(word)
+        if last:
+            actual.append((session, during, words))
+            words = []
+    assert not words
+    busy = {(1, 2), (1, 3), (1, 7), (1, 11), (2, 1)}
+    # Session and triggering request map to (representative, caller, refusal).
+    replies = {(1, 5): (0, 1, 0), (1, 8): (2, 6, 0), (1, 10): (0, 9, 0x1234),
+               (2, 3): (0, 3, 0), (2, 5): (0, 4, 0)}
+    expected = []
+    for session, actors in [(1, [0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 0, 0]), (2, [0, 2, 0, 0, 2])]:
+        sequence = 0
+        for request, actor in enumerate(actors, 1):
+            key = (session, request)
+            sequence += 1
+            ack = [1, 0x0200000a, session, 0, sequence, 1, 0, actor, request, 3 if key in busy else 0, 0, 0]
+            expected.append((*key, ack))
+            if key in replies:
+                sequence += 1
+                owner, caller, code = replies[key]
+                payload = [code] if code else []
+                tag = tags['refused' if code else 'installed']
+                reply = [1, 0x0300000a + len(payload), session, 0, sequence, 1, 0, owner, caller, 0, 0,
+                         (tag << 24) + len(payload), *payload]
+                expected.append((*key, reply))
+    assert actual == expected, (actual, expected)
+    return {'requests': 18, 'replies': len(replies), 'busy': len(busy), 'sessions': 2}
 
 
 def returned(packets: list[tuple[int, list[int]]], sample: int) -> tuple[dict, list]:
@@ -184,6 +248,7 @@ def main() -> None:
     args = parser.parse_args()
     args.stage.mkdir()
     result = {'release': release_histories(args.xls, args.stage),
+              'checks': checked_calls(args.xls, args.stage / 'checks'),
               'release_clock': 'Edge 0 is the first application beat offered after public activation. '
                                'Take is the committing source edge. Receipt TLAST is final output word transfer.',
               'evidence': 'Finite generated DSLX clock simulations. Both output lanes stay ready in the release '

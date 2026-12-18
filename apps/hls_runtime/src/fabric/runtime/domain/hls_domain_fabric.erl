@@ -35,6 +35,7 @@ Host lifecycle commands are rejected for these children.
 -export([start_link/3, attach/2, status/1, request/3, endpoint/4, stop/1, info/1, send_request/2]).
 %% Application rectangle ingress.
 -export([cast_rectangle/3, cast_rectangle/4, rectangle_request/3, cast_addresses/1]).
+-export([fence_rectangle/3, fence_request/2, fence_addresses/1]).
 %% OTP callbacks.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 -export_type([transport/0, options/0]).
@@ -204,6 +205,24 @@ rectangle_request(Bounds, Message, Completion) ->
 -spec cast_addresses(pid()) -> #{atom() => map()}.
 cast_addresses(Endpoint) -> gen_server:call(Endpoint, '$hls_cast_addresses').
 
+-doc """
+Issue one checked rectangle call through a representative of the declared target.
+Returns a typed summary or an admission error. Timeout or endpoint loss leaves
+completion uncertain. Use fence_request/2 when this caller must also issue releases.
+""".
+-spec fence_rectangle(pid(), hls_domain_wire:bounds(), tuple()) -> tuple().
+fence_rectangle(Endpoint, Bounds, Request) ->
+    gen_server:call(Endpoint, fence_request(Bounds, Request)).
+
+-doc "Build a checked rectangle call for gen_server:send_request/2. One caller slot remains held until the summary arrives or the incarnation retires.".
+-spec fence_request(hls_domain_wire:bounds(), tuple()) -> tuple().
+fence_request(Bounds, Request) ->
+    {'$hls_rectangle_fence', Bounds, Request}.
+
+-doc "Read the checked calls and their physical addresses at commissioning. Images without a collector return an empty map.".
+-spec fence_addresses(pid()) -> #{atom() => map()}.
+fence_addresses(Endpoint) -> gen_server:call(Endpoint, '$hls_fence_addresses').
+
 -doc "Stops local endpoints with connection uncertainty. It does not close deployment-owned brokers or certify remote retirement.".
 -spec stop(pid()) -> ok.
 stop(Backend) -> gen_server:stop(Backend).
@@ -253,10 +272,8 @@ init({
     true = ManagementRoute =/= ApplicationRoute,
     Limit = positive(pending_limit, Options, 8),
     SendLimit =
-        lists:sum([
-            Limit + maps:get(pending_calls, maps:get(contract, B), 0)
-         || B <- maps:values(Actors)
-        ]) + 16,
+        lists:sum([Limit + call_limit(Contract) || #{contract := Contract} <- maps:values(Actors)]) +
+            16,
     Poll = positive(poll_ms, Options, 10),
     ManagementMs = positive(management_timeout_ms, Options, 1000),
     DeliveryMs = positive(delivery_timeout_ms, Options, 1000),
@@ -1042,8 +1059,9 @@ create_endpoints(Incarnation, State = #backend{interface = #{actors := Bindings}
             ]),
             Limits = #{
                 cast => Limit,
-                call => maps:get(pending_calls, Contract, 0),
+                call => call_limit(Contract),
                 addresses => Addresses,
+                fences => #{Tag => A || Tag := A = #{fence := _} <- Ingress},
                 recipients => maps:get(Id, State#backend.recipients, #{})
             },
             {ok, Endpoint} = hls_domain_endpoint:start(self(), Id, Incarnation, Limits),
@@ -1144,12 +1162,9 @@ admit(
     State = #backend{interface = #{actors := Actors}, pending = Pending, request_next = Request}
 ) ->
     Binding = maps:get(Actor, Actors),
-    Credit =
-        case Mode of
-            {rectangle, _, _} -> cast;
-            _ -> Mode
-        end,
-    case slot(Actor, Credit, Binding, Pending, maps:get(Actor, State#backend.slot_cursor, 0)) of
+    Credit = hls_domain_wire:credit(Mode),
+    Bound = call_limit(maps:get(contract, Binding)),
+    case slot(Actor, Credit, Bound, Pending, maps:get(Actor, State#backend.slot_cursor, 0)) of
         busy ->
             result(Endpoint, Ref, {error, busy}),
             State;
@@ -1188,10 +1203,7 @@ admit(
                                 case Credit of
                                     call ->
                                         (State#backend.slot_cursor)#{
-                                            Actor => (Slot + 1) rem
-                                                maps:get(
-                                                    pending_calls, maps:get(contract, Binding), 1
-                                                )
+                                            Actor => (Slot + 1) rem Bound
                                         };
                                     cast ->
                                         State#backend.slot_cursor
@@ -1204,14 +1216,19 @@ admit(
             end
     end.
 
+%% Match hls_domain_stream. Immediate services still need one slot in flight.
+-spec call_limit(hls_service_schema:contract()) -> byte().
+call_limit(#{pending_calls := Bound}) -> Bound;
+call_limit(#{calls := Calls}) when Calls =:= #{} -> 0;
+call_limit(_) -> 1.
+
 %% Rotate among host-free slots so repeated pre-admission busy rejections can pass an abandoned hardware slot. Never retry an uncertain request.
--spec slot(term(), call | cast, hls_domain_wire:actor(), #{hls_nums:u32() => pending()}, byte()) ->
+-spec slot(term(), call | cast, byte(), #{hls_nums:u32() => pending()}, byte()) ->
     byte() | busy.
-slot(_Actor, cast, _Binding, _Pending, _Cursor) ->
+slot(_Actor, cast, _Bound, _Pending, _Cursor) ->
     255;
-slot(Actor, call, #{contract := Contract}, Pending, Cursor) ->
+slot(Actor, call, Bound, Pending, Cursor) ->
     Used = [S || #{actor := A, mode := call, slot := S} <- maps:values(Pending), A =:= Actor],
-    Bound = maps:get(pending_calls, Contract, 1),
     Slots = [(Cursor + Offset) rem Bound || Offset <- lists:seq(0, Bound - 1)],
     case Slots -- Used of
         [Free | _] -> Free;

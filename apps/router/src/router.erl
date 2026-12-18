@@ -44,12 +44,13 @@ other messages reach its enrolled endpoints from the same root.
 -doc "One deployed bank's cast tags, inclusive extent and incarnation-bound sites. Request translates logical bounds and builds one incarnation-bound endpoint call.".
 -type fabric_route() :: #{
     request := fun((bounds(), tuple(), admitted | consumed) -> router_barrier:call()),
+    checks => #{atom() => fun((bounds(), tuple(), term()) -> router_barrier:call())},
     casts := [atom()],
     sites := [{Position :: position(), Endpoint :: pid()}],
     extent := bounds()
 }.
-%% A marker is an inert multicast consumed after earlier work at each selected site.
--type barrier() :: #{request := term(), reply := term(), marker => tuple()}.
+%% Checked calls collect actual replies. Inert markers certify consumption only.
+-type barrier() :: #{request := term(), reply := term(), marker => tuple(), checked => true}.
 -doc "A native roster at a specific revision, tied to one concrete root.".
 -type binding() :: router_binding:binding().
 -record(receipt, {binding :: binding(), region :: selection()}).
@@ -242,8 +243,10 @@ Wait for every enrolled site in the selection to answer the given request with t
 expected reply. An empty selection succeeds. A managed bank may use a supplied
 inert marker whose consumption fences earlier work at each site. A PID receives
 the point request directly from the caller, preserving its sender order. Supply a
-marker only for a side-effect-free fence whose reply is independent of site data. Rejection, endpoint failure or timeout fails
-the barrier.
+marker only for a side-effect-free fence whose reply is independent of site data.
+For a typed status query, checked => true lets a capable bank aggregate the
+selected replies locally. Other placements query members individually.
+Rejection, endpoint failure or timeout fails the barrier.
 """.
 -spec barrier(pid() | selection(), module(), barrier()) -> ok | {error, term()}.
 barrier(Pid, _, #{request := Request, reply := Expected}) when is_pid(Pid) ->
@@ -469,10 +472,18 @@ barrier_calls(Rect, Target, #{marker := Marker}, #state{fabric = Fabric}) when
         [] -> [];
         _ -> rectangle_calls(Rect, Marker, consumed, Route)
     end;
-barrier_calls(Rect, Target, #{request := Req, reply := Reply}, #state{fabric = Fabric}) when
+barrier_calls(Rect, Target, #{request := Req, reply := Reply} = Barrier, #state{fabric = Fabric}) when
     is_map_key(Target, Fabric)
 ->
-    [{Pid, Req, Reply} || {_, Pid} <- members(Rect, maps:get(sites, maps:get(Target, Fabric)))];
+    #{sites := Sites, extent := Extent} = Route = maps:get(Target, Fabric),
+    Checks = maps:get(checks, Route, #{}),
+    case Barrier of
+        #{checked := true} when is_map_key(element(1, Req), Checks) ->
+            Check = maps:get(element(1, Req), Checks),
+            [Check(Bounds, Req, Reply) || Bounds <- clip(Rect, Extent)];
+        _ ->
+            [{Pid, Req, Reply} || {_, Pid} <- members(Rect, Sites)]
+    end;
 barrier_calls(Rect, Target, #{request := Req, reply := Reply} = Barrier, #state{children = Children}) ->
     [
         case Site of
@@ -500,15 +511,16 @@ members(Rect, Sites) ->
 %% Clip in logical coordinates before the deployment translates to hardware coordinates.
 -spec rectangle_calls(selection(), tuple(), admitted | consumed, fabric_route()) ->
     [router_barrier:call()].
-rectangle_calls(all, Msg, Completion, #{request := Request, extent := Extent}) ->
-    [Request(Extent, Msg, Completion)];
-rectangle_calls(
-    #rectangle{x0 = X0, y0 = Y0, x1 = X1, y1 = Y1},
-    Msg,
-    Completion,
-    #{request := Request, extent := {MinX, MinY, MaxX, MaxY}}
-) ->
+rectangle_calls(Rect, Msg, Completion, #{request := Request, extent := Extent}) ->
+    [Request(Bounds, Msg, Completion) || Bounds <- clip(Rect, Extent)].
+
+%% Occupancy belongs to the commissioned device. Only an empty intersection
+%% with the entire bank can skip transport without consulting its decoder.
+-spec clip(selection(), bounds()) -> [bounds()].
+clip(all, Extent) ->
+    [Extent];
+clip(#rectangle{x0 = X0, y0 = Y0, x1 = X1, y1 = Y1}, {MinX, MinY, MaxX, MaxY}) ->
     case {max(X0, MinX), max(Y0, MinY), min(X1, MaxX), min(Y1, MaxY)} of
-        {A, B, C, D} = Bounds when A =< C, B =< D -> [Request(Bounds, Msg, Completion)];
+        {A, B, C, D} = Bounds when A =< C, B =< D -> [Bounds];
         _ -> []
     end.

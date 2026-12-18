@@ -10,6 +10,17 @@ For a native target module, implement `whereis({X,Y}) -> pid() | undefined`. Emp
 
 A routed barrier follows earlier routed sends from the same caller. A barrier addressed directly to a PID follows that caller’s direct signals to the PID. Switching between a router and a direct sender introduces a second sender with its own ordering.
 
+## Checked managed calls
+
+A deployment can supply `checks` in its route. Each key is a request record tag. Its builder takes the clipped bounds, request and expected reply and returns the ordinary `{Endpoint, Call, Expected}` triple. The bank must check the same sites and incarnation as the preceding casts.
+
+```erlang
+ok = router:barrier(Region, workers,
+                    #{request => {status}, reply => {installed}, checked => true}).
+```
+
+A matching builder issues one aggregate call. Other routes collect point replies. Supply a sticky status that reports earlier rejection even after a later success. Use a separate inert marker only when consumption is sufficient.
+
 ## Bound native sites
 
 The commissioning process supplies the entire occupied footprint and stays alive for its lifetime. A binding fixes the root PID and each site's identity. Omitted coordinates are holes. Sites receive ordinary OTP casts and calls.
