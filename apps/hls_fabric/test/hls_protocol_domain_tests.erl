@@ -1,6 +1,25 @@
 -module(hls_protocol_domain_tests).
 -moduledoc "Domain writers enforce crossing ownership and retain configured provider source snapshots.".
 -include_lib("eunit/include/eunit.hrl").
+-export([startup/1]).
+
+-doc "Build the counter and relay with either silent or effectful startup.".
+-spec startup(seed | publish) -> map().
+startup(Mode) ->
+    #{sources => [{"apps/hls_fabric/test/hls_domain_counter.erl", []},
+                  {"apps/hls_fabric/test/hls_domain_relay.erl", []}],
+      topology => {hls_domain_counter, topology, [Mode]}, actor_limit => 2, control => rectangle}.
+
+%% The same declared casts initialize both closed-domain transports.
+-spec startup_test_() -> term().
+startup_test_() ->
+    {timeout, 120, fun() ->
+        Config = startup(seed),
+        [#{result := #{startup := silent_source_initialization}} =
+            hls_protocol_domain:emit(Config, Mode) || Mode <- [raw, stream]],
+        ?assertError({hls_diagnostic, #{code := partition_startup}},
+                     hls_protocol_domain:emit_partition(Config#{native_actors => [counter]}))
+    end}.
 
 %% Even a source-free input must fail at the ownership boundary before compilation is attempted.
 -spec closed_entry_points_reject_partition_test() -> ok.

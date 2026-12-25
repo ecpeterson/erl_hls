@@ -46,14 +46,16 @@ pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
     @@NETWORK_INPUTS@@
   }, point);
   let initialized = @@INITIALIZED@@;
-  let setup_output = @@SETUP_OUTPUT@@;
+  // An internal publication can drain in one cycle. A simultaneous management
+  // request must not hide it and let an effectful startup reach readiness.
+  let setup_output = old.phase == domain_codes::PHASE_INITIALIZING && (@@SETUP_OUTPUT@@);
   let selected_fault = domain_fault::first(@@FAULTS@@);
   let fault = selected_fault.code;
   let protocol_fault = net.output.ingress_fault || io.transport_fault || @@CROSSING_FAULT@@;
   // A stopped incarnation cannot acquire new faults; stale fault levels must not
   // monopolize its management lane or prevent explicit replacement.
   let new_fault = old.phase != domain_codes::PHASE_STOPPED &&
-    (fault != u16:0 || protocol_fault) && old.current != u64:0 && old.fault == domain_codes::FAULT_NONE;
+    (fault != u16:0 || protocol_fault || setup_output) && old.current != u64:0 && old.fault == domain_codes::FAULT_NONE;
   let accept_management = io.management_valid && !new_fault && !io.reset;
   let completion = domain_controller::Domaininput {
     expected: old.previous, target: old.target, transition: old.transition,
@@ -79,9 +81,6 @@ pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
   } else if old.phase == domain_codes::PHASE_ISOLATED {
     // This edge actually resets every network actor and private transport owner.
     domain_controller::Domaininput { op: domain_codes::OPERATION_RESET_DONE, ..completion }
-  } else if old.phase == domain_codes::PHASE_INITIALIZING && setup_output {
-    // This first boundary supports silent setup only; output is never leaked.
-    domain_controller::Domaininput { op: domain_codes::OPERATION_ABORT, fault: domain_codes::FAULT_INITIALIZATION_FAILURE, ..completion }
   } else if old.phase == domain_codes::PHASE_INITIALIZING && initialized {
     domain_controller::Domaininput { op: domain_codes::OPERATION_INITIALIZED, ..completion }
   } else { zero!<domain_controller::Domaininput>() };

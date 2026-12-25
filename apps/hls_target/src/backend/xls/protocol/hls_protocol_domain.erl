@@ -44,7 +44,17 @@ incarnation-fenced crossing owner; bare crossing wires do not support independen
     eligible := false
 }.
 
--doc "Renders a closed whole-network recovery domain. Requires rectangle ingress, automatic network execution, no crossing placement and no declared startup messages. Initialization may not publish effects; an attempted setup publication fails closed in hardware. Optional process inspection exposes global inspect_address and expected inspect_incarnation pins; app_inspect_value is a passive pre-edge snapshot only for the matching ready incarnation and native actor, otherwise zero. Readiness waits for successful init/entry/internal callbacks. Application incarnation identities gate ingress; egress is tagged by the current incarnation. Accepted prior output is irrevocable. This first composition uses at least ten frame payload words for the compiled control adapter; no host framing or distributed reset is implied.".
+-doc """
+Render a closed recovery domain with rectangle ingress and automatic execution.
+Each incarnation consumes its declared startup casts before admission. Setup must
+finish without publishing effects. A publication or source fault fails initialization.
+Postponed startup can block readiness indefinitely.
+
+Application traffic carries the current incarnation. Previously accepted output
+is irrevocable. Optional process inspection requires the matching ready incarnation
+and a native actor address. Other reads return zero. The control adapter requires
+at least ten payload words. Use emit_partition/1 for a crossing placement.
+""".
 -spec emit(hls_source_config:network() | file:filename()) -> hls_generated_files:output(result()).
 emit(Config) -> compose(Config, raw, #{}).
 
@@ -53,7 +63,7 @@ emit(Config) -> compose(Config, raw, #{}).
     hls_generated_files:output(result()).
 emit(Config, Mode) when Mode =:= raw; Mode =:= stream -> compose(Config, Mode, #{}).
 
--doc "Renders a raw native_actors partition with local lifecycle management, canonical crossing ports and retained crossing descriptors. Requires an external owner which binds both endpoint incarnations, excludes old data/credits and retires retained crossing ownership before reuse. Bare wires are not an independent-reset protocol. Incoming transfers and reverse readiness close outside ready; crossing faults enter domain failure. Host ingress and silent initialization follow emit/1; framed partition emission is unsupported.".
+-doc "Renders a raw native_actors partition with local lifecycle management, canonical crossing ports and retained crossing descriptors. Requires an external owner which binds both endpoint incarnations, excludes old data/credits and retires retained crossing ownership before reuse. Bare wires are not an independent-reset protocol. Incoming transfers and reverse readiness close outside ready; crossing faults enter domain failure. Partitioned domains require an empty startup list.".
 -spec emit_partition(hls_source_config:network() | file:filename()) ->
     hls_generated_files:output(result()).
 emit_partition(Config) -> compose(Config, partition, #{}).
@@ -108,9 +118,22 @@ compose(Filename, Mode, Options) ->
     hls_domain_fence:options()
 ) -> hls_generated_files:output(result()).
 compose_build(Build, Mode, Inspection, Options) ->
-    Descriptor =
-        #{frame_layout := FrameLayout, bundle := #{topology := #{startup := []}}} =
-        hls_protocol_transport:descriptor(Build),
+    Descriptor = hls_protocol_transport:descriptor(Build),
+    #{frame_layout := FrameLayout, bundle := #{topology := #{startup := Startup}}} = Descriptor,
+    case Mode of
+        _ when Startup =:= [] -> ok;
+        raw ->
+            ok;
+        stream ->
+            ok;
+        _ ->
+            hls_diagnostic:raise(
+                domain,
+                partition_startup,
+                <<"Declared startup casts require a closed recovery domain.">>,
+                #{path => [startup]}
+            )
+    end,
     Words = hls_frame_layout:payload_words(FrameLayout),
     true = Words >= 10,
     Framing =
