@@ -9,7 +9,9 @@ incarnation-fenced crossing owner; bare crossing wires do not support independen
 """.
 
 %% Checked source composition and portable external-tool input.
--export([emit/1, emit/2, emit_partition/1, write/2, write_stream/2, write_partition/2]).
+-export([
+    emit/1, emit/2, emit_partition/1, write/2, write_stream/2, write_stream/3, write_partition/2
+]).
 %% Internal compiler composition from one retained source snapshot.
 -export([
     emit_partition_plan/1, emit_partition_plan/2,
@@ -44,17 +46,17 @@ incarnation-fenced crossing owner; bare crossing wires do not support independen
 
 -doc "Renders a closed whole-network recovery domain. Requires rectangle ingress, automatic network execution, no crossing placement and no declared startup messages. Initialization may not publish effects; an attempted setup publication fails closed in hardware. Optional process inspection exposes global inspect_address and expected inspect_incarnation pins; app_inspect_value is a passive pre-edge snapshot only for the matching ready incarnation and native actor, otherwise zero. Readiness waits for successful init/entry/internal callbacks. Application incarnation identities gate ingress; egress is tagged by the current incarnation. Accepted prior output is irrevocable. This first composition uses at least ten frame payload words for the compiled control adapter; no host framing or distributed reset is implied.".
 -spec emit(hls_source_config:network() | file:filename()) -> hls_generated_files:output(result()).
-emit(Config) -> compose(Config, raw).
+emit(Config) -> compose(Config, raw, #{}).
 
 -doc "Renders the raw domain and optionally retains checked framed actor bindings for a surrounding composer. The stream mode checks unique addressed ingress and external ports without introducing a second actor network.".
 -spec emit(hls_source_config:network() | file:filename(), raw | stream) ->
     hls_generated_files:output(result()).
-emit(Config, Mode) when Mode =:= raw; Mode =:= stream -> compose(Config, Mode).
+emit(Config, Mode) when Mode =:= raw; Mode =:= stream -> compose(Config, Mode, #{}).
 
 -doc "Renders a raw native_actors partition with local lifecycle management, canonical crossing ports and retained crossing descriptors. Requires an external owner which binds both endpoint incarnations, excludes old data/credits and retires retained crossing ownership before reuse. Bare wires are not an independent-reset protocol. Incoming transfers and reverse readiness close outside ready; crossing faults enter domain failure. Host ingress and silent initialization follow emit/1; framed partition emission is unsupported.".
 -spec emit_partition(hls_source_config:network() | file:filename()) ->
     hls_generated_files:output(result()).
-emit_partition(Config) -> compose(Config, partition).
+emit_partition(Config) -> compose(Config, partition, #{}).
 
 -doc "Internal compiler-facing partition emission from an unchanged opaque transport build. The caller must derive native placement from one prepared source snapshot, retain its source modules, and provide an external incarnation-fenced crossing owner. Requires a proper partition, at least ten frame payload words, rectangle ingress and silent initialization. Execution is automatic; this does not accept saved or caller-edited plan maps.".
 -spec emit_partition_plan(hls_protocol_transport:build()) -> hls_generated_files:output(result()).
@@ -66,7 +68,7 @@ emit_partition_plan(Build) -> emit_partition_plan(Build, none).
 emit_partition_plan(Build, Inspection) ->
     #{fabric := Fabric} = hls_protocol_transport:descriptor(Build),
     ok = placement(partition, maps:is_key(crossings, Fabric)),
-    compose_build(Build, partition, Inspection).
+    compose_build(Build, partition, Inspection, #{}).
 
 -doc "Internal compiler-facing framed partition using the same retained source and external crossing-owner obligations as emit_partition_plan/1. Keeps host-managed lifecycle authority and binds only this partition's actor schemas. The enclosing composer must wire its raw crossings and lifecycle observations privately, and connect fabric_fault to physical crossing failure rather than host-session loss or reset.".
 -spec emit_partition_stream_plan(hls_protocol_transport:build()) ->
@@ -79,29 +81,33 @@ emit_partition_stream_plan(Build) -> emit_partition_stream_plan(Build, none).
 emit_partition_stream_plan(Build, Inspection) ->
     #{fabric := Fabric} = hls_protocol_transport:descriptor(Build),
     ok = placement(partition, maps:is_key(crossings, Fabric)),
-    compose_build(Build, partition_stream, Inspection).
+    compose_build(Build, partition_stream, Inspection, #{}).
 
-%% Partition admission is an explicit API boundary; ordinary framed domains remain closed.
--spec compose(hls_source_config:network() | file:filename(), raw | stream | partition) ->
-    hls_generated_files:output(result()).
-compose(Config0, Mode) when is_map(Config0) ->
+%% Only explicit stream callers can opt into a checked rectangle call.
+-spec compose(
+    hls_source_config:network() | file:filename(),
+    raw | stream | partition,
+    hls_domain_fence:options()
+) -> hls_generated_files:output(result()).
+compose(Config0, Mode, Options) when is_map(Config0) ->
     ok = placement(Mode, maps:is_key(native_actors, Config0)),
     Config = hls_source_config:validate(network, Config0#{
         frame_payload_words => max(10, maps:get(frame_payload_words, Config0, 3))
     }),
     automatic = maps:get(activation, Config, automatic),
     Build = hls_protocol_transport:plan(Config),
-    compose_build(Build, Mode, maps:get(inspection, Config, none));
-compose(Filename, Mode) ->
-    compose(hls_source_config:read(Filename), Mode).
+    compose_build(Build, Mode, maps:get(inspection, Config, none), Options);
+compose(Filename, Mode, Options) ->
+    compose(hls_source_config:read(Filename), Mode, Options).
 
 %% All roles render their retained actor programs; lifecycle support is identical across source placements.
 -spec compose_build(
     hls_protocol_transport:build(),
     raw | stream | partition | partition_stream,
-    none | process
+    none | process,
+    hls_domain_fence:options()
 ) -> hls_generated_files:output(result()).
-compose_build(Build, Mode, Inspection) ->
+compose_build(Build, Mode, Inspection, Options) ->
     Descriptor =
         #{frame_layout := FrameLayout, bundle := #{topology := #{startup := []}}} =
         hls_protocol_transport:descriptor(Build),
@@ -110,7 +116,12 @@ compose_build(Build, Mode, Inspection) ->
     Framing =
         case Mode of
             M when M =:= stream; M =:= partition_stream ->
-                #{stream => hls_domain_stream:bind(Descriptor)};
+                Stream = hls_domain_stream:bind(Descriptor),
+                #{
+                    stream => hls_domain_fence:enable(
+                        Options, maps:get(ingress, Descriptor), Stream
+                    )
+                };
             _ ->
                 #{}
         end,
@@ -187,25 +198,46 @@ placement(_, true) ->
 
 -doc "Writes a fresh portable domain source bundle, including configured dslx_path providers, for the ordinary external XLS driver. Source compilation and support-directory checks precede output creation; snapshot or I/O failures retain partial evidence. No simulation, synthesis or hardware attachment runs here.".
 -spec write(hls_source_config:network() | file:filename(), file:filename()) -> map().
-write(Config, Directory) -> write_bundle(Config, Directory, raw).
+write(Config, Directory) -> write_bundle(Config, Directory, raw, #{}).
 
 -doc "Writes the closed network with independent framed management/application lanes and retained runtime actor schemas. Ordinary source calls use bounded reply slots; the generated endpoint preserves incarnation admission and output-retirement order without simulator protocol logic.".
 -spec write_stream(hls_source_config:network() | file:filename(), file:filename()) -> map().
-write_stream(Config, Directory) -> write_bundle(Config, Directory, stream).
+write_stream(Config, Directory) -> write_stream(Config, Directory, #{}).
+
+-doc """
+Enable one checked rectangle call with
+`#{rectangle_fence => {TargetId, Request, Success, Error}}`.
+Use a source ingress target ID and three record tags. Every target member
+must accept the call and reply with either an empty success or a common
+error record. The application must retain failures across the covered work.
+Set `fence_capacity` to reserve multiple outstanding checks (default one).
+Calls sharing an actor and transaction number conflict. Keep releases
+runnable while earlier checks wait for replies.
+""".
+-spec write_stream(
+    hls_source_config:network() | file:filename(),
+    file:filename(),
+    hls_domain_fence:options()
+) -> map().
+write_stream(Config, Directory, Options) -> write_bundle(Config, Directory, stream, Options).
 
 -doc "Writes emit_partition/1's raw portable bundle, retaining crossing codecs and descriptors in domain/interface.etf. Does not supply the external crossing owner or certify transport retirement; independent reset requires that owner before connecting the emitted ports.".
 -spec write_partition(hls_source_config:network() | file:filename(), file:filename()) -> map().
-write_partition(Config, Directory) -> write_bundle(Config, Directory, partition).
+write_partition(Config, Directory) -> write_bundle(Config, Directory, partition, #{}).
 
 %% Normalize file inputs once and retain provider directories beside the same raw domain.
 -spec write_bundle(
-    hls_source_config:network() | file:filename(), file:filename(), raw | stream | partition
+    hls_source_config:network() | file:filename(),
+    file:filename(),
+    raw | stream | partition,
+    hls_domain_fence:options()
 ) ->
     map().
-write_bundle(Filename, Directory, Mode) when is_list(Filename); is_binary(Filename) ->
-    write_bundle(hls_source_config:read(Filename), Directory, Mode);
-write_bundle(Config, Directory, Mode) when is_map(Config) ->
-    Generated = #{result := Result = #{frame_payload_words := Words}} = compose(Config, Mode),
+write_bundle(Filename, Directory, Mode, Options) when is_list(Filename); is_binary(Filename) ->
+    write_bundle(hls_source_config:read(Filename), Directory, Mode, Options);
+write_bundle(Config, Directory, Mode, Options) when is_map(Config) ->
+    Generated =
+        #{result := Result = #{frame_payload_words := Words}} = compose(Config, Mode, Options),
     {Extra, StreamInfo} =
         case Mode of
             stream ->

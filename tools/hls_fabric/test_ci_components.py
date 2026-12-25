@@ -51,8 +51,9 @@ def main() -> None:
         '--compare=none', '--max_ticks=1000', *options, ROOT / 'apps/hls_fabric/test/xls/retained_mux_test.x'])
     command('transport-envelopes', [args.xls / 'interpreter_main', '--evaluator=dslx-interpreter',
         '--compare=none', *options, ROOT / 'apps/hls_fabric/test/xls/protocol_envelope_test.x'])
+    # The separate checked-call image adds an independently bounded interpreter run.
     command('rectangle-progress', [sys.executable, 'tools/hls_fabric/test_rectangle_ingress_progress.py',
-        args.xls, args.stage / 'rectangle-progress'])
+        args.xls, args.stage / 'rectangle-progress'], timeout=420)
     command('bridge-transitions', [args.xls / 'interpreter_main', '--evaluator=dslx-interpreter',
         '--compare=none', *options, ROOT / 'apps/hls_fabric/test/rtl/protocol_bridge_transitions.x'])
     # Ordinary frame capacity is shared by codec bits, serialization and packed lane storage.

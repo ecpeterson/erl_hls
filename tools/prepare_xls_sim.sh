@@ -76,6 +76,7 @@ cp "$project_root/apps/hls_target/priv/rtl/hls_1r1w_ram.v" "$stage/hls_1r1w_ram.
 cp "$project_root"/apps/hls_fabric/priv/rtl/fabric/*.v "$stage/"
 cp "$project_root/apps/hls_fabric/priv/xls/fabric/hls_fabric_router.x" \
     "$stage/hls_fabric_router.x"
+cp "$project_root/apps/hls_fabric/priv/xls/fabric/hls_fence.x" "$stage/hls_fence.x"
 cp "$project_root/apps/hls_fabric/priv/xls/fabric/hls_spatial_router.x" \
     "$stage/hls_spatial_router.x"
 cp "$project_root/apps/hls_target/priv/xls/debug/hls_debug_types.x" \
