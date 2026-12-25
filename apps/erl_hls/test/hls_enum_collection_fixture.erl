@@ -27,7 +27,7 @@ init([]) -> {ok, active, #cell{}}.
     (cast, #request{}, #cell{}) -> hls_statem:cast_result(active, #cell{}).
 active(enter, _, Cell) -> {Cell, []};
 active(cast, #request{index = Index, mode = Mode}, Cell) ->
-    Bit = hls_type:as(hls_nums:uN(3), 1) bsl hls_enum:index(mode, Mode),
+    Bit = enum_collection_math:bit(Mode),
     Modes = hls_vec:set(Index, Cell#cell.modes, Mode),
     Sample = hls_vec:nth(Index, Cell#cell.samples),
     Updated = Sample#sample{mode = hls_vec:nth(Index, Modes), fault = enum_collection_math:fault(Mode)},

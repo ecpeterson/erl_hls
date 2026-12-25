@@ -69,7 +69,7 @@ consumers should use those descriptors with `hls_type:pack/2` and `unpack/2` rat
 than repeat numerical assignments. An explicit host descriptor is
 `hls_enum:enum([none, actor, backend])`.
 
-In an actor using `hls_pack`, `hls_enum:index(fault, Fault)` returns the zero-based code of a `fault()` member. The first argument must literally name a local, zero-argument type. For example, `hls_type:as(hls_nums:uN(3), 1) bsl hls_enum:index(fault, Fault)` selects the matching bit of a three-member mask. The compiler checks the member's domain and uses the encoded unsigned bits directly, including unused codes. Validate untrusted input before indexing. Outside a transformed module, pass an explicit enum descriptor to `hls_enum:index/2`.
+`hls_enum:index(fault, Fault)` returns the zero-based code of a `fault()` member. Use `hls_pack` in an actor or the [`hls_atom_types` transform](local-helpers.md#calls-across-modules) in a pure helper. The first argument must literally name a local, zero-argument type. For example, `hls_type:as(hls_nums:uN(3), 1) bsl hls_enum:index(fault, Fault)` selects the matching bit of a three-member mask. The compiler checks the member's domain and uses the encoded unsigned bits directly, including unused codes. Validate untrusted input before indexing. Outside a transformed module, pass an explicit enum descriptor to `hls_enum:index/2`.
 
 Unlisted atoms and unused codes reject in host codecs. XLS fields use the minimum
 positive bit width, retaining unused integer codes so hardware wildcard clauses

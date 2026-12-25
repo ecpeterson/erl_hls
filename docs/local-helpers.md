@@ -17,11 +17,26 @@ This helper widens before arithmetic; its declared operand ranges fit the signed
 
 A statically named call such as `phi_direction:select_line(Mask, Random)` can compile directly from Erlang source, without a handwritten DSLX companion or a `transpile/3` callback. The compiler reads `Module.erl` beside the calling source or in its explicit include directories, under the captured preprocessing options. It imports the exported function and the private helper functions it calls, including further source-module calls. It does not execute those functions during compilation or use loaded BEAM bodies as their implementation.
 
-A helper can take, return, construct, read and update fixed records using ordinary Erlang field names. Put a record shared with the caller in an `.hrl` and include it in both modules. The compiler resolves field types in the module that declares them and checks each use of the same record name across the reachable hardware functions. Field names, order and types must agree. A record used only inside a helper can stay private to its source module. In a helper without a parse transform, use literal zero defaults or supply fields explicitly when constructing a record. An omitted field that would execute the unexpanded `hls_type:zero/0` marker on BEAM is rejected. The emitted DSLX shares one nominal definition for each imported record within that actor’s bundle.
+A helper can take, return, construct, read and update fixed records using ordinary Erlang field names. Put a record shared with the caller in an `.hrl` and include it in both modules. The compiler resolves field types in the module that declares them and checks each use of the same record name across the reachable hardware functions. Field names, order and types must agree. A record used only inside a helper can stay private to its source module. In an imported helper, use literal zero defaults or supply fields explicitly when constructing a record. An omitted field that would execute the unexpanded `hls_type:zero/0` marker on BEAM is rejected. The emitted DSLX shares one nominal definition for each imported record within that actor’s bundle.
 
 Wire encoding belongs to the actor. Its `-hls_tags` order supplies the public message numbers used by its BEAM codec and generated DSLX. Calling a shared helper with a record passes a typed value. The same helper compiled for another actor uses that actor’s schema. A helper-private record does not acquire a message tag. Changing the order of an enum field also changes its encoding, so the compiler checks member order when comparing field declarations.
 
-Imported helper signatures also support concrete provider types, Booleans, finite atoms, tuples and fixed arrays. Zero-argument aliases expand in their defining module. Parameterized aliases, callback-result structures, imported parse transforms and used `-import` bindings remain unsupported. Ordinary Erlang visibility applies: a remote call enters through an exported function, which can call its own private helpers. Unrelated host functions stay outside the hardware graph.
+Imported helper signatures also support concrete provider types, Booleans, finite atoms, tuples and fixed arrays. Zero-argument aliases expand in their defining module. Parameterized aliases, callback-result structures and used `-import` bindings remain unsupported. Ordinary Erlang visibility applies: a remote call enters through an exported function, which can call its own private helpers. Unrelated host functions stay outside the hardware graph.
+
+For an [enum index](type-providers.md), declare the enum-only transform in the helper source. It expands calls on BEAM and leaves record defaults alone. The importer recognizes this declaration without executing transforms. Other transforms and combinations of transforms are rejected.
+
+```erlang
+-compile({parse_transform, hls_atom_types}).
+-include("mode.hrl").
+
+-spec bit(mode()) -> hls_nums:uN(3).
+bit(Mode) ->
+    hls_type:as(hls_nums:uN(3), 1) bsl hls_enum:index(mode, Mode).
+```
+
+Put `-type mode() :: idle | busy | done.` in `mode.hrl` if the caller interprets the mask. An index is an integer, so the mask itself carries no enum identity. Within one actor and its reachable helpers, an indexed header type must have the same ordered members at every inclusion of that name. This includes indexing through a private alias. Module-local types can share a name and have different orders. Passing incompatible enum values across a typed call still fails.
+
+Use the same include paths and macros for BEAM and hardware builds. The check compares the source declarations visible during each hardware compilation. It cannot reconcile separately built images or infer which private types an integer represents.
 
 Built-in operations retain their compiler providers. A source module exporting `transpile/3` also retains provider dispatch; source helpers do not override its implementation. When no source file is found, calls retain the existing provider lookup. This means that ordinary helper sources must be available through the source/include search path at compilation, even if a BEAM module is already loaded.
 
@@ -94,4 +109,4 @@ Generated helper and initializer function signatures carry trailing source-line 
 
 `python3 tools/run_regression.py XLS_ROOT --cases source_helpers` checks 48 finite BEAM-derived selector outcomes and 60 finite owner cases, including stalls and selected failures. A second fixture compiles two actors and one shared record helper into the same import tree. The actors declare the same messages in opposite orders. XLS compares each publication’s tag and payload against the publishing actor’s BEAM codec. It also converts constant and dynamic callers of the same compiler-emitted public helper: the optimized constant caller must return its selected input with no selection or invocation, while the dynamic caller must retain selection between both inputs. This is a check of XLS optimization and finite semantics, not an area or physical timing measurement.
 
-The source-helper regression also compares 36 two-update collection histories with BEAM, DSLX and generated RTL: indexed enum storage, nested records, private helper aliases and overlapping atom codebooks. These are finite witnesses, not all-input proofs.
+The source-helper regression compares 36 two-update histories across BEAM, DSLX and generated RTL. These witnesses exercise indexed enum storage, a helper-generated mask, nested records and overlapping atom domains.

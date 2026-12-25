@@ -30,6 +30,7 @@
     cache := #{file:filename() => source()},
     helpers := #{{module(), atom(), arity()} => atom()},
     forms := #{{module(), atom(), arity()} => [hls_source:form()]},
+    indexed := #{module() => [atom()]},
     used := #{atom() => true}
 }.
 
@@ -48,6 +49,7 @@ expand(Selected, Original) ->
                 cache => #{},
                 helpers => #{},
                 forms => #{},
+                indexed => #{},
                 used => maps:from_keys([N || {function, _, N, _, _} <- Original], true)
             },
             {Rewritten, State} = lists:mapfoldl(
@@ -71,6 +73,7 @@ expand(Selected, Original) ->
                 M =/= Module,
                 used_module(M, State)
             ],
+            ok = check_indices(maps:get(indexed, State), [maps:get(snapshot, Root) | Dependencies]),
             {ExtraRecords, RecordUses} = imported_records(Selected, State),
             %% Binary metadata is opaque to generic AST walkers: retained host code
             %% must not add providers, failures, records or hardware dependencies.
@@ -197,6 +200,60 @@ merge_record({Owner, R = {attribute, _, record, {Name, _}}}, Layouts) ->
             end
     end.
 
+%% An index can cross a call as an integer mask. Once a selected index uses
+%% a header type, check every inclusion of that name in the source graph.
+%% Different spellings of an include path must not bypass the check.
+-spec check_indices(#{module() => [atom()]}, [snapshot()]) -> ok.
+check_indices(Indices, _) when map_size(Indices) =:= 0 -> ok;
+check_indices(_, [_]) ->
+    ok;
+check_indices(Indices, Sources) ->
+    Headers = [{M, included_types(Fs), Fs} || #{module := M, forms := Fs} <- Sources],
+    Names = lists:usort([
+        Name
+     || {M, Types, Fs} <- Headers,
+        Name <- xls_hardware_source:indexed_aliases(Fs, maps:get(M, Indices, [])),
+        is_map_key(Name, Types)
+    ]),
+    [
+        check_index(Name, [
+            {M, hls_atom_types:descriptor(T, Fs)}
+         || {M, Types, Fs} <- Headers, {ok, T} <- [maps:find(Name, Types)]
+        ])
+     || Name <- Names
+    ],
+    ok.
+
+%% A type declared in the module itself stays private, even if another
+%% module uses the same spelling. File markers bracket nested includes.
+-spec included_types([hls_source:form()]) -> #{atom() => erl_parse:abstract_type()}.
+included_types([{attribute, _, file, {Main, _}} | Forms]) ->
+    {_, Types} = lists:foldl(
+        fun
+            ({attribute, _, file, {File, _}}, {_, Acc}) ->
+                {File =/= Main, Acc};
+            ({attribute, L, Kind, {Name, _, []}}, {true, Acc}) when
+                Kind =:= type; Kind =:= opaque
+            ->
+                {true, Acc#{Name => {user_type, L, Name, []}}};
+            (_, State) ->
+                State
+        end,
+        {false, #{}},
+        Forms
+    ),
+    Types;
+included_types(_) ->
+    #{}.
+
+%% Compare ordered descriptors, including members with unused wire codes.
+-spec check_index(atom(), [{module(), none | {ok, hls_type:descriptor()}}]) -> ok.
+check_index(Name, [{Owner, Layout} | Others]) ->
+    case [M || {M, Other} <- Others, Other =/= Layout] of
+        [] -> ok;
+        [Conflict | _] -> error({conflicting_xls_helper_enum, Name, Owner, Conflict})
+    end.
+
 %% Provider source inspected for dispatch is not an imported source dependency.
 -spec used_module(module(), state()) -> boolean().
 used_module(Module, #{helpers := Helpers}) ->
@@ -263,6 +320,25 @@ definitions([_ | Rest], File, Directory, Specs, Acc) ->
 
 %% Calls remain calls, preserving eager argument evaluation and selected failures.
 -spec rewrite(term(), source(), root | imported, state()) -> {term(), state()}.
+%% Resolve before lifting a helper into the actor. Keep the actor's own name
+%% intact so repeated source selection still sees its type dependency.
+rewrite(
+    {call, A, Target = {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [Type, Value]},
+    Caller = #{snapshot := #{forms := Forms, module := Module}},
+    Mode,
+    State = #{indexed := Names}
+) ->
+    Descriptor = hls_atom_types:index_type(Type, Forms),
+    {atom, L, Name} = Type,
+    Bound =
+        case Mode of
+            root -> Type;
+            %% Keep provider tuples opaque to Erlang's syntax annotation walkers.
+            imported -> {hls_enum_index, L, #{descriptor => Descriptor}}
+        end,
+    Updated = Names#{Module => [Name | maps:get(Module, Names, [])]},
+    {Member, Next} = rewrite(Value, Caller, Mode, State#{indexed := Updated}),
+    {{call, A, Target, [Bound, Member]}, Next};
 rewrite({call, A, {remote, R, {atom, MA, Module}, {atom, FA, Name}}, Args}, Caller, Mode, State0) ->
     #{snapshot := #{module := Self}} = Caller,
     case Mode =:= root andalso Module =:= Self of
@@ -450,10 +526,6 @@ validate_function(Key, #{form := Form, specs := Specs}, Forms) ->
         [] -> ok;
         _ -> check_constructor_defaults(Key, Form, Forms)
     end,
-    case local_alias([Form | Specs]) of
-        true -> error({unsupported_xls_source_helper, Key, local_type_alias});
-        false -> ok
-    end,
     Options = lists:flatten([
         case O of
             L when is_list(L) -> L;
@@ -461,9 +533,15 @@ validate_function(Key, #{form := Form, specs := Specs}, Forms) ->
         end
      || {attribute, _, compile, O} <- Forms
     ]),
-    case [P || {parse_transform, P} <- Options] of
-        [] -> ok;
-        _ -> error({unsupported_xls_source_helper, Key, parse_transform})
+    Indices =
+        case [P || {parse_transform, P} <- Options] of
+            [] -> false;
+            [hls_atom_types] -> true;
+            _ -> error({unsupported_xls_source_helper, Key, parse_transform})
+        end,
+    case local_alias([Form | Specs], Indices) of
+        true -> error({unsupported_xls_source_helper, Key, local_type_alias});
+        false -> ok
     end.
 
 %% Let OTP distinguish writes, reads and patterns and expand defaults exactly
@@ -487,12 +565,16 @@ contains_zero(_) ->
     false.
 
 %% A source alias is not a provider descriptor and must not leak into the actor's namespace.
--spec local_alias(term()) -> boolean().
-local_alias({user_type, _, _, _}) -> true;
-local_alias({call, _, {remote, _, {atom, _, hls_enum}, {atom, _, index}}, _}) -> true;
-local_alias(Tuple) when is_tuple(Tuple) -> local_alias(tuple_to_list(Tuple));
-local_alias(List) when is_list(List) -> lists:any(fun local_alias/1, List);
-local_alias(_) -> false.
+-spec local_alias(term(), boolean()) -> boolean().
+local_alias({user_type, _, _, _}, _) ->
+    true;
+local_alias({call, _, {remote, _, {atom, _, hls_enum}, {atom, _, index}}, _}, false) ->
+    true;
+local_alias(Tuple, OptIn) when is_tuple(Tuple) -> local_alias(tuple_to_list(Tuple), OptIn);
+local_alias(List, OptIn) when is_list(List) ->
+    lists:any(fun(T) -> local_alias(T, OptIn) end, List);
+local_alias(_, _) ->
+    false.
 
 %% Readable names retain source identity; escaping unusual atoms and collisions is deterministic.
 -spec fresh({module(), atom(), arity()}, state()) -> {atom(), state()}.
