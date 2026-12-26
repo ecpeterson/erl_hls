@@ -1,7 +1,7 @@
 -module(xls_hardware_source).
 -moduledoc "Selects the local-function, record and type closure reachable from hardware callback roots, then imports statically named pure source helpers before semantic validation. State-machine/server preparation and interface analysis use this source-only pass without invoking providers; the original actor and captured imports bind source identity, while BEAM compilation retains ordinary module boundaries.".
 %% Select explicit callback roots or the complete state-machine callback surface.
--export([select/2, statem/2, local/2]).
+-export([select/2, statem/2, local/2, indexed_aliases/2]).
 
 %% Functions and local type aliases are identified by name and arity.
 -type key() :: {atom(), arity()}.
@@ -29,20 +29,33 @@ local(Forms, Roots) ->
     Functions = functions(Roots, Definitions, Module, #{}),
     Selected = [F || F <- Forms, function_form(F, Functions)],
     Values = [F || F <- Selected, is_function_or_spec(F)],
-    Declarations = maps:from_list([
-        {Key, F}
-     || F <- Forms,
-        Key <- [declaration_key(F)],
-        Key =/= none
-    ]),
     Executable = [F || F <- Selected, declaration_key(F) =:= none],
     Required = declarations(
         [{record, N} || N <- hls_records:wire_names(Executable)] ++
             references(Values),
-        Declarations,
+        declarations(Forms),
         #{}
     ),
     [F || F <- Selected, declaration_form(F, Required)].
+
+-doc "Follow the source aliases of an indexed type, including through private synonyms.".
+-spec indexed_aliases([hls_source:form()], [atom()]) -> [atom()].
+indexed_aliases(_, []) ->
+    [];
+indexed_aliases(Forms, Names) ->
+    Roots = [{type, {Name, 0}} || Name <- Names],
+    Required = declarations(Roots, declarations(Forms), #{}),
+    [Name || {type, {Name, 0}} := _ <- Required].
+
+%% Use the same declarations for function reachability and index dependencies.
+-spec declarations([hls_source:form()]) -> #{declaration() => hls_source:form()}.
+declarations(Forms) ->
+    maps:from_list([
+        {Key, F}
+     || F <- Forms,
+        Key <- [declaration_key(F)],
+        Key =/= none
+    ]).
 
 %% Resolve only known local definitions. Unknown calls remain in their caller
 %% for the existing undefined-helper or unsupported-expression diagnostic.

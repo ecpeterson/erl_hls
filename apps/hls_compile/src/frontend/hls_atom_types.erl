@@ -7,9 +7,48 @@ member order is retained as the codec order, including through nested unions.
 """.
 %% Source type resolution used by records and concrete helper signatures.
 -export([resolve/2, descriptor/2, index_type/2]).
+%% The helper transform and the actor codec share one BEAM expansion.
+-export([parse_transform/2, expand_indices/2]).
+
+-doc """
+Expand local enum indices in a pure source module. Declare this transform
+in the helper itself. It leaves record defaults and exports unchanged.
+""".
+-spec parse_transform([hls_source:form()], [hls_source:compiler_option()]) -> [hls_source:form()].
+parse_transform(Forms, _Options) ->
+    [expand_indices(Form, Forms) || Form <- Forms].
+
+-doc "Embed the declaring module's enum descriptors in one BEAM function body.".
+-spec expand_indices(hls_source:form(), [hls_source:form()]) -> hls_source:form().
+expand_indices({function, Line, Name, Arity, Clauses}, Forms) ->
+    {function, Line, Name, Arity, enum_indices(Clauses, Forms)};
+expand_indices(Form, _) ->
+    Form.
+
+%% Local type names are erased by Erlang. Embed their resolved codebooks as literals.
+-spec enum_indices(term(), [hls_source:form()]) -> term().
+enum_indices(
+    {call, L, Target = {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [Type, Value]}, Forms
+) ->
+    Descriptor = index_type(Type, Forms),
+    {call, L, Target, [
+        erl_parse:abstract(Descriptor, erl_anno:location(L)), enum_indices(Value, Forms)
+    ]};
+enum_indices(Tuple, Forms) when is_tuple(Tuple) ->
+    list_to_tuple(enum_indices(tuple_to_list(Tuple), Forms));
+enum_indices(List, Forms) when is_list(List) ->
+    [enum_indices(Element, Forms) || Element <- List];
+enum_indices(Value, _) ->
+    Value.
 
 -doc "Resolves the literal local type name in an hls_enum:index/2 call using its defining module.".
--spec index_type(erl_parse:abstract_expr(), [hls_source:form()]) -> hls_type:descriptor().
+-spec index_type(
+    erl_parse:abstract_expr()
+    | {hls_enum_index, erl_anno:anno(), #{descriptor := hls_type:descriptor()}},
+    [hls_source:form()]
+) -> hls_type:descriptor().
+index_type({hls_enum_index, _, #{descriptor := Descriptor}}, _) ->
+    Descriptor;
 index_type({atom, Line, Name}, Forms) ->
     case descriptor({user_type, Line, Name, []}, Forms) of
         {ok, Descriptor} -> Descriptor;

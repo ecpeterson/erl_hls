@@ -485,6 +485,118 @@ incompatible_enum_order_test() ->
         ok
     end).
 
+%% Same spelling in two private modules does not make a type public. Both
+%% modules select busy using their own definitions, including a literal call.
+-spec private_enum_index_test() -> ok.
+private_enum_index_test() ->
+    with_sources([
+        {"root.erl", [root("hls_enum:index(mode, busy) + encoder:bit(busy)"),
+                      "-type mode() :: idle | busy.\n"]},
+        {"encoder.erl", encoder("-type mode() :: busy | idle.\n")}
+    ], fun(Directory) ->
+        {Forms, [Helper]} = prepare(Directory, []),
+        Root = hls_source:find_function(Forms, root, 1),
+        ?assertEqual([1, 0], enum_codes(Root)),
+        ?assertEqual([], enum_codes(maps:get(clauses, Helper))),
+        ok
+    end).
+
+%% A typed value cannot cross a call with another encoding, even at equal width.
+-spec enum_index_argument_conflict_test() -> ok.
+enum_index_argument_conflict_test() ->
+    with_sources([
+        {"root.erl", [root("encoder:bit(Value#input.mode)"),
+                      "-record(input, {mode = idle :: idle | busy}).\n"]},
+        {"encoder.erl", encoder("-type mode() :: busy | idle.\n")}
+    ], fun(Directory) ->
+        ?assertException(error, {incompatible_xls_enum, _, _, _}, prepare(Directory, [])),
+        ok
+    end).
+
+%% An integer mask no longer carries an enum domain. The same shared header
+%% must still agree at both inclusion points when preprocessing differs.
+-spec shared_enum_mask_test_() -> [term()].
+shared_enum_mask_test_() ->
+    [?_test(shared_enum_mask(Reverse)) || Reverse <- [false, true]].
+
+%% Only the include environment changes. Even the mask argument is a literal.
+-spec shared_enum_mask(boolean()) -> ok.
+shared_enum_mask(Reverse) ->
+    Define = case Reverse of true -> "-define(REVERSE, true).\n"; false -> "" end,
+    Include = "-include(\"mode.hrl\").\n",
+    with_sources([
+        {"mode.hrl", "-ifdef(REVERSE).\n-type mode() :: busy | idle.\n-else.\n"
+                     "-type mode() :: idle | busy.\n-endif.\n"},
+        {"root.erl", [root("encoder:bit(busy) bsr hls_enum:index(mode, busy)"), Include]},
+        {"encoder.erl", encoder([Define, Include])}
+    ], fun(Directory) ->
+        case Reverse of
+            false -> {_, [_]} = prepare(Directory, []);
+            true -> ?assertException(error, {conflicting_xls_helper_enum, mode, _, _},
+                                     prepare(Directory, []))
+        end,
+        ok
+    end).
+
+%% A private synonym and a different include path must not obscure a
+%% conflict. The actor consumes a mask without calling index itself.
+-spec indirect_shared_enum_test() -> ok.
+indirect_shared_enum_test() ->
+    with_sources([
+        {"mode.hrl", "-type shared() :: ?FIRST | ?SECOND.\n"},
+        {"root.erl", [root("encoder:bit(busy)"), "-define(FIRST, idle).\n-define(SECOND, busy).\n"
+                      "-include(\"mode.hrl\").\n"]},
+        {"encoder.erl", encoder("-define(FIRST, busy).\n-define(SECOND, idle).\n"
+                                 "-include(\"sub/../mode.hrl\").\n-type mode() :: shared().\n")},
+        {"sub/marker", ""}
+    ], fun(Directory) ->
+        ?assertError({conflicting_xls_helper_enum, shared, source_helpers_root, encoder},
+                     prepare(Directory, [])),
+        ok
+    end).
+
+%% No other transform may participate, including a second index expansion.
+-spec mixed_enum_transforms_test_() -> [term()].
+mixed_enum_transforms_test_() ->
+    [?_test(with_sources([
+        {"root.erl", root("encoder:bit(busy)")},
+        {"encoder.erl", encoder(["-compile({parse_transform, ", Other, "}).\n",
+                                 "-type mode() :: idle | busy.\n"])}
+    ], fun(Directory) ->
+        ?assertError({unsupported_xls_source_helper, {encoder, bit, 1}, parse_transform},
+                     prepare(Directory, [])),
+        ok
+    end)) || Other <- ["hls_atom_types", "hls_pack"]].
+
+%% A transformed helper cannot borrow an enum from its caller.
+-spec missing_helper_enum_test() -> ok.
+missing_helper_enum_test() ->
+    with_sources([
+        {"root.erl", [root("encoder:bit(busy)"), "-type mode() :: busy | idle.\n"]},
+        {"encoder.erl", module(encoder, ["bit/1"], [
+            "-compile({parse_transform, hls_atom_types}).\n",
+            "-spec bit(busy | idle) -> hls_nums:uN(2).\n",
+            "bit(M) -> hls_enum:index(mode, M).\n"])}
+    ], fun(Directory) ->
+        ?assertException(error, {invalid_hls_enum_type, _, mode}, prepare(Directory, [])),
+        ok
+    end).
+
+%% An ordinary pure module uses only the enum expansion transform.
+-spec encoder(iodata()) -> iodata().
+encoder(Type) ->
+    module(encoder, ["bit/1"], [
+        "-compile({parse_transform, hls_atom_types}).\n", Type,
+        "-spec bit(mode()) -> hls_nums:uN(2).\n",
+        "bit(M) -> hls_type:as(hls_nums:uN(2), 1) bsl hls_enum:index(mode, M).\n"]).
+
+%% Read encoded literals independently of generated helper names.
+-spec enum_codes(term()) -> [integer()].
+enum_codes({xls_typed_integer, _, _, Code}) -> [Code];
+enum_codes(T) when is_tuple(T) -> enum_codes(tuple_to_list(T));
+enum_codes(L) when is_list(L) -> lists:append([enum_codes(X) || X <- L]);
+enum_codes(_) -> [].
+
 %% A standalone helper lacks the actor's parse transform and cannot borrow its type names.
 -spec unexpanded_enum_index_test() -> ok.
 unexpanded_enum_index_test() ->

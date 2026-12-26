@@ -293,26 +293,8 @@ rewrite_form({attribute, Line, record, {Name, Fields}}, Resolved) ->
             rewrite_record_field_default(Field, Type)
          || {Field, Type} <- lists:zip(Fields, Types)
         ]}};
-rewrite_form({function, Line, Name, Arity, Clauses}, Forms) ->
-    {function, Line, Name, Arity, enum_indices(Clauses, Forms)};
-rewrite_form(Form, _Resolved) ->
-    Form.
-
-%% Local type names are erased by Erlang. Embed their resolved codebooks as literals.
--spec enum_indices(term(), [hls_source:form()]) -> term().
-enum_indices(
-    {call, L, Target = {remote, _, {atom, _, hls_enum}, {atom, _, index}}, [Type, Value]}, Forms
-) ->
-    Descriptor = hls_atom_types:index_type(Type, Forms),
-    {call, L, Target, [
-        erl_parse:abstract(Descriptor, erl_anno:location(L)), enum_indices(Value, Forms)
-    ]};
-enum_indices(Tuple, Forms) when is_tuple(Tuple) ->
-    list_to_tuple(enum_indices(tuple_to_list(Tuple), Forms));
-enum_indices(List, Forms) when is_list(List) ->
-    [enum_indices(Element, Forms) || Element <- List];
-enum_indices(Value, _) ->
-    Value.
+rewrite_form(Form, Forms) ->
+    hls_atom_types:expand_indices(Form, Forms).
 
 %% A nested descriptor restores each field's record tag only on the BEAM.
 -spec rewrite_record_field_default(tuple(), tuple()) -> tuple().

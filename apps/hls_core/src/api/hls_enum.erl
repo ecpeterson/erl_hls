@@ -45,8 +45,9 @@ zero(enum, [Members = [First | _]]) ->
     First.
 
 -doc """
-Returns a member's zero-based code in declaration order. In an actor using
-`hls_pack`, write `hls_enum:index(mode, Mode)` for a local type `mode()`.
+Returns a member's zero-based code in declaration order. For a local type
+`mode()`, write `hls_enum:index(mode, Mode)` with the `hls_pack` transform
+in actors or the `hls_atom_types` transform in pure helpers.
 Host code can pass an enum descriptor directly. Unlisted atoms raise an error.
 XLS exposes the original bits, including unused codes on malformed input.
 """.
