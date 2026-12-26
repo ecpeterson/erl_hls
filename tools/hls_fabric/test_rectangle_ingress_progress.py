@@ -75,18 +75,19 @@ def startup(xls: Path, stage: Path, mode: str) -> str:
 def checked_calls(xls: Path, stage: Path) -> dict:
     """Check the generated collector against retained calls, rejection and observer loss."""
     stage.mkdir()
-    source = FIXTURES / 'hls_domain_fence_fixture.erl'
-    expression = ('[Source,Output]=init:get_plain_arguments(),'
-                  'hls_protocol_domain:write_stream(#{sources=>[{Source,[]}],'
-                  'topology=>{hls_domain_fence_fixture,topology,[]},'
-                  'actor_limit=>3,control=>rectangle},Output,'
-                  '#{rectangle_fence=>{pair,status,installed,refused},fence_capacity=>2}),'
-                  '#{actors:=#{a:=#{index:=0,schemas:=Schemas},c:=#{index:=2}}}='
+    pair = FIXTURES / 'hls_domain_fence_fixture.erl'
+    single = FIXTURES / 'hls_domain_audit_fixture.erl'
+    expression = ('[Pair,Single,Output]=init:get_plain_arguments(),'
+                  'hls_protocol_domain:write_stream(#{sources=>[{Pair,[]},{Single,[]}],'
+                  'topology=>{hls_domain_fence_fixture,mixed,[]},actor_limit=>3,control=>rectangle},Output,'
+                  '#{rectangle_fence=>[{pair,status,installed,refused},{single,audit,passed,violation},'
+                  '{single,recheck,passed,violation}],fence_capacity=>2}),'
+                  '#{actors:=#{a:=#{index:=0,schemas:=A},b:=#{index:=1,schemas:=B},c:=#{index:=2}}}='
                   'hls_domain_wire:load(filename:join(Output,"domain/interface.etf")),'
-                  'Tags=maps:map(fun(_,#{selector:=I})->I end,Schemas),'
+                  'Tags=maps:map(fun(_,#{selector:=I})->I end,maps:merge(A,B)),'
                   'io:put_chars(json:encode(Tags)),halt().')
     bundle = stage / 'source'
-    run(['erl', '+S', '2:2', '-noshell', '-eval', expression, '-extra', source, bundle],
+    run(['erl', '+S', '2:2', '-noshell', '-eval', expression, '-extra', pair, single, bundle],
         stage, 'emit', stage / 'interface.json', env=erlang_environment('test'))
     tags = json.loads((stage / 'interface.json').read_text())
     program = (FIXTURES / 'domain_fence_semantics.x.in').read_text()
@@ -111,9 +112,12 @@ def check_responses(trace: Path, tags: dict) -> dict:
     # Session and triggering request map to (representative, caller, refusal).
     replies = {(1, 5): (0, 1, 0), (1, 8): (2, 6, 0), (1, 10): (0, 9, 0x8034),
                (1, 15): (2, 12, 0), (2, 3): (0, 3, 0), (2, 5): (0, 4, 0),
-               (2, 8): (2, 7, 0xe0ef), (2, 9): (0, 6, 0)}
+               (2, 8): (2, 7, 0xe0ef), (2, 9): (0, 6, 0),
+               (2, 11): (1, 11, 0x1f12345678), (2, 12): (1, 12, 0), (2, 13): (1, 13, 0),
+               (2, 14): (0, 10, 0x40ac)}
     expected = []
-    sessions = [[0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 2, 0, 0, 2, 0], [0, 2, 0, 0, 2, 0, 2, 2, 0]]
+    sessions = [[0, 2, 2, 0, 2, 2, 0, 2, 0, 2, 2, 2, 0, 0, 2, 0],
+                [0, 2, 0, 0, 2, 0, 2, 2, 0, 0, 1, 1, 1, 2, 0]]
     for session, actors in enumerate(sessions, 1):
         sequence = 0
         for request, actor in enumerate(actors, 1):
@@ -124,10 +128,17 @@ def check_responses(trace: Path, tags: dict) -> dict:
             if key in replies:
                 sequence += 1
                 owner, caller, code = replies[key]
-                payload = [code] if code else []
-                tag = tags['refused' if code else 'installed']
-                reply = [1, 0x0300000a + len(payload), session, 0, sequence, 1, 0, owner, caller, 0, 0,
-                         (tag << 24) + len(payload), *payload]
+                if owner == 1:
+                    # The last five stream bits occupy the top of the final byte.
+                    payload = [code & 0xffffffff, (code >> 32) << 3] if code else []
+                    tag = tags['violation' if code else 'passed']
+                    port, slot = 1, {11: 2, 12: 0, 13: 1}[caller]
+                else:
+                    payload = [code] if code else []
+                    tag = tags['refused' if code else 'installed']
+                    port, slot = 0, 0
+                reply = [1, 0x0300000a + len(payload), session, 0, sequence, 1, 0, owner, caller, 0, port,
+                         (tag << 24) + (slot << 8) + len(payload), *payload]
                 expected.append((*key, reply))
     assert actual == expected, (actual, expected)
     return {'requests': sum(map(len, sessions)), 'replies': len(replies),

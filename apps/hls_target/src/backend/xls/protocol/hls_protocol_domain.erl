@@ -228,12 +228,11 @@ write(Config, Directory) -> write_bundle(Config, Directory, raw, #{}).
 write_stream(Config, Directory) -> write_stream(Config, Directory, #{}).
 
 -doc """
-Enable one checked rectangle call with
-`#{rectangle_fence => {TargetId, Request, Success, Error}}`.
-Use a source ingress target ID and three record tags. Every target member
-must accept the call and reply with either an empty success or a common
-error record. The application must retain failures across the covered work.
-Set `fence_capacity` to reserve multiple outstanding checks (default one).
+Set `rectangle_fence` to a tuple `{TargetId, Request, Success, Error}`
+or a nonempty list of these declarations. Each target uses one empty
+success and one error record for all its checked requests. The application
+must retain failures across the covered work. Set `fence_capacity` to
+reserve multiple checks across all targets (default one).
 Calls sharing an actor and transaction number conflict. Keep releases
 runnable while earlier checks wait for replies.
 """.

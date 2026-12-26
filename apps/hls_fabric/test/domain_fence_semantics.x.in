@@ -9,12 +9,12 @@ const CHECK = u32:4;
 
 // Space each request far enough apart to drain both admission and a possible
 // reply. Only the release cast can complete the source actor's pending call.
-fn issue(initial: stream::State, kind: u32, actor: u32, lo: u32, hi: u32, fault: u32) -> stream::State {
+fn request(initial: stream::State, kind: u32, actor: u32, lo: u32, hi: u32,
+           tag: u8, key: u8, fault: u32) -> stream::State {
   let point = kind == POINT;
   let release = kind == RELEASE;
-  let tag = if release { u8:@@RELEASE@@ } else { u8:@@STATUS@@ };
-  let inner = framing::header(u32:0, tag, release as u8);
-  let slot = if release { u32:255 } else { u32:0 };
+  let inner = framing::header(u32:0, tag, release as u8) | (key as u32 << u32:8);
+  let slot = if release { u32:255 } else { key as u32 };
   let length = if point { u8:9 } else { u8:11 + release as u8 };
   let id = initial.last_request + u32:1;
   let words = u32[14]:[1, framing::header(u32:0, u8:2, length), initial.session as u32,
@@ -35,6 +35,12 @@ fn issue(initial: stream::State, kind: u32, actor: u32, lo: u32, hi: u32, fault:
   done
 }
 
+// The pair has one available transaction number per actor.
+fn issue(initial: stream::State, kind: u32, actor: u32, lo: u32, hi: u32, fault: u32) -> stream::State {
+  let tag = if kind == RELEASE { u8:@@RELEASE@@ } else { u8:@@STATUS@@ };
+  request(initial, kind, actor, lo, hi, tag, u8:0, fault)
+}
+
 // Select one or both members of the pair. Its representative may lie outside.
 fn check(s: stream::State, actor: u32, lo: u32, hi: u32) -> stream::State {
   issue(s, CHECK, actor, lo, hi, u32:0)
@@ -51,11 +57,11 @@ fn checked_calls() {
   let a = u32:0;
   let c = u32:2;
   let first_1 = check(domain_test::activate(), a, a, c);
-  assert_eq(first_1.checks[u32:0].owed, u2:3);
+  assert_eq(first_1.checks[u32:0].owed, u3:5);
   let first_2 = issue(first_1, POINT, c, c, c, u32:0);
   let first_3 = check(first_2, c, c, c);
   let first_4 = release(first_3, a, u32:0);
-  assert_eq(first_4.checks[u32:0].owed, u2:2);
+  assert_eq(first_4.checks[u32:0].owed, u3:4);
   let first_5 = release(first_4, c, u32:0);
 
   // Invert the conflict. A live point slot at C precludes opening the batch at A.
@@ -66,13 +72,13 @@ fn checked_calls() {
   // A refusal can retire the result early, but A still owes a reply.
   let first_9 = check(first_8, a, a, c);
   let first_10 = release(first_9, c, u32:0x8034);
-  assert_eq(first_10.checks[u32:0].owed, u2:1);
+  assert_eq(first_10.checks[u32:0].owed, u3:1);
   let first_11 = check(first_10, c, a, a);
   // C can check again while A drains. The attempt at an empty check now
   // conflicts only on collector capacity. Both releases must still get in.
   let first_12 = check(first_11, c, c, c);
   let first_13 = check(first_12, a, u32:1, u32:1);
-  assert_eq((first_13.checks[u32:0].owed, first_13.checks[u32:1].owed), (u2:1, u2:2));
+  assert_eq((first_13.checks[u32:0].owed, first_13.checks[u32:1].owed), (u3:1, u3:4));
   let first_14 = release(first_13, a, u32:0);
   let first_15 = release(first_14, c, u32:0);
 
@@ -85,15 +91,27 @@ fn checked_calls() {
   let next_3 = check(next_2, a, u32:1, u32:1);
   let next_4 = check(next_3, a, c, c);
   let next_5 = release(next_4, c, u32:0);
-  assert_eq(next_5.checks[u32:0].owed, u2:0);
+  assert_eq(next_5.checks[u32:0].owed, u3:0);
 
   // Hold two independent calls with the same transaction number. The second
   // completes first and its refusal must never contaminate the first answer.
   let left = check(next_5, a, a, a);
   let both = check(left, c, c, c);
-  assert_eq((both.checks[u32:0].owed, both.checks[u32:1].owed), (u2:1, u2:2));
+  assert_eq((both.checks[u32:0].owed, both.checks[u32:1].owed), (u3:1, u3:4));
   let right_first = release(both, c, u32:0xe0ef);
-  assert_eq(right_first.checks[u32:0].owed, u2:1);
+  assert_eq(right_first.checks[u32:0].owed, u3:1);
   let done = release(right_first, a, u32:0);
-  assert_eq((done.checks[u32:0].owed, done.checks[u32:1].owed), (u2:0, u2:0));
+  assert_eq((done.checks[u32:0].owed, done.checks[u32:1].owed), (u3:0, u3:0));
+
+  // The singleton has its own reply port, a two-word refusal, and a third
+  // transaction key. Then recheck it using the pair's still-live key.
+  let b = u32:1;
+  let pending = check(done, a, a, c);
+  let reported = request(pending, CHECK, b, b, b, u8:@@AUDIT@@, u8:2, u32:0);
+  let verified = request(reported, CHECK, b, b, b, u8:@@RECHECK@@, u8:0, u32:0);
+  let empty = request(verified, CHECK, b, a, a, u8:@@AUDIT@@, u8:1, u32:0);
+  assert_eq(empty.checks[u32:0].owed, u3:5);
+  let refused = release(empty, c, u32:0x40ac);
+  let drained = release(refused, a, u32:0);
+  assert_eq((drained.checks[u32:0].owed, drained.checks[u32:1].owed), (u3:0, u3:0));
 }
