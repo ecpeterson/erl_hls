@@ -86,7 +86,7 @@ fn membership(selection: DomainMask) -> Members {
 // A selected member cannot already owe a point reply for the same local key.
 fn conflict(calls: Call[SLOT_COUNT], members: Members, slot: u32) -> bool {
   for (i, busy): (u32, bool) in u32:0..FENCE_SIZE {
-    busy || (members[i+:bool] && calls[BASES[i] + slot].valid)
+    if members[i+:bool] { busy || calls[BASES[i] + slot].valid } else { busy }
   }(false)
 }
 
