@@ -30,15 +30,21 @@ struct Command { valid: bool, call: bool, slot: u32, target: u2, x: u16, y: u16 
 // One selected external source stream. Reply slots are local to that source actor.
 struct Output { valid: bool, actor: u32, port: u32, reply: bool, base: u32, count: u32, frame: axis::Frame }
 // The decoder indexes domain actors. Store just one outstanding bit per
-// recipient of this target. Its local bit order also indexes the caller bases.
+// participating actor. Its local bit order also indexes the caller bases.
 const FENCE_ENABLED = @@FENCE_ENABLED@@;
 const FENCE_SIZE = u32:@@FENCE_SIZE@@;
 const FENCE_CAPACITY = u32:@@FENCE_CAPACITY@@;
-const FENCE_OK = u8:@@FENCE_SUCCESS@@;
-const FENCE_ERR = u8:@@FENCE_ERROR@@;
-const FENCE_WORDS = u8:@@FENCE_WORDS@@;
-const FENCE_TARGET = u2:@@FENCE_TARGET@@;
-const FENCE_PORT = u32:@@FENCE_PORT@@;
+// Source actors can expose several checked requests with one reply schema.
+struct FenceReply { port: u32, success: u8, error: u8, words: u8 }
+
+// The sender identifies a member reply. The representative identifies the
+// same schema after the last member has retired, including empty selections.
+fn fence_reply(actor: u32) -> FenceReply {
+  match actor {
+    @@FENCE_REPLIES@@
+    _ => zero!<FenceReply>(),
+  }
+}
 const ACTORS = u32[FENCE_SIZE]:[@@FENCE_INDICES@@];
 const BASES = u32[FENCE_SIZE]:[@@FENCE_BASES@@];
 type DomainMask = bits[@@FENCE_ACTORS@@];
@@ -115,7 +121,7 @@ fn collect(checks: Checks, port: Output, sender: Members, take: bool, retire: bo
   for (i, next): (u32, Checks) in u32:0..FENCE_CAPACITY {
     let c = checks[i];
     let arrived = if take && c.key as u8 == port.frame.header.txid { sender & c.owed } else { Members:0 };
-    let refused = or_reduce(arrived) && port.frame.header.op == FENCE_ERR;
+    let refused = or_reduce(arrived) && port.frame.header.op == fence_reply(port.actor).error;
     let (owed, finish) = hls_fence::progress(c.owed, c.announced, arrived, refused);
     update(next, i, Check { owed, announced: c.announced || finish, valid: (c.valid && !retire) || finish,
       refused: if finish { refused } else { c.refused },
@@ -126,10 +132,10 @@ fn collect(checks: Checks, port: Output, sender: Members, take: bool, retire: bo
 }
 
 // Reconstruct the common source header from the retained call schema.
-fn summary(c: Check) -> axis::Frame {
+fn summary(c: Check, schema: FenceReply) -> axis::Frame {
   axis::Frame {
-    header: axis::Header { op: if c.refused { FENCE_ERR } else { FENCE_OK }, txid: c.key as u8,
-      payload_words: if c.refused { FENCE_WORDS } else { u8:0 }, flags: u8:0 },
+    header: axis::Header { op: if c.refused { schema.error } else { schema.success }, txid: c.key as u8,
+      payload_words: if c.refused { schema.words } else { u8:0 }, flags: u8:0 },
     payload: if c.refused {
       hls_bits::from_stream(c.diagnostic ++ zero!<bits[DIAGNOSTIC_PADDING]>())
     } else { bits[axis::PAYLOAD_BITS]:0 },
@@ -317,7 +323,7 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let (free, answer) = scan(checks);
   let decoded = rectangles::decode(spatial);
   let members = membership(decoded.selected as DomainMask);
-  let invalid_check = checked && (!decoded.canonical || selection.target != FENCE_TARGET);
+  let invalid_check = checked && (!decoded.canonical || !selection.call);
   let occupied = selection.call && (live_calls[selection.slot].valid || reserved(checks, members, slot) ||
     if checked && selection.call { free == FENCE_CAPACITY || conflict(live_calls, members, slot) }
     else { false });
@@ -378,7 +384,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let sender = membership(DomainMask:1 << selected.actor);
   let member = selected.reply && reserved(checks, sender, selected.frame.header.txid as u32);
   let valid_reply = if member {
-    selected.port == FENCE_PORT && (selected.frame.header.op == FENCE_OK || selected.frame.header.op == FENCE_ERR)
+    let schema = fence_reply(selected.actor);
+    selected.port == schema.port && (selected.frame.header.op == schema.success || selected.frame.header.op == schema.error)
   } else {
     !selected.reply || (selected.frame.header.txid as u32 < selected.count && live_calls[reply_index].valid)
   };
@@ -396,8 +403,9 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
     start_check(checks, free, members, actor, selection.slot, frame.header.txid)
   } else { collect(checks, selected, sender, output_good && member, retire) };
   let application_tx: Packet = if publish {
+    let schema = fence_reply(answer.representative as u32);
     response(s.session,new_sequence,current,answer.representative as u32,live_calls[answer.slot as u32].request,
-      u32:0,FENCE_PORT,summary(answer),u8:3,u32:0)
+      u32:0,schema.port,summary(answer,schema),u8:3,u32:0)
   } else if input_take {
     response(s.session,new_sequence,incarnation,actor,request,disposition,u32:0,zero!<axis::Frame>(),u8:2,app.header)
   } else if output_emit {

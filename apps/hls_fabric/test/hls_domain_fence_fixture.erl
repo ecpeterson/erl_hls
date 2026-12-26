@@ -2,7 +2,7 @@
 -moduledoc "A sparse checked target and an independent point recipient of the same call.".
 -behaviour(hls_statem).
 -compile({parse_transform, hls_pack}).
--export([init/1, idle/3, waiting/3, topology/0, wide/1]).
+-export([init/1, idle/3, waiting/3, topology/0, mixed/0, wide/1]).
 -hls_data(cell).
 -hls_pending_calls(1).
 -hls_phases([idle, waiting]).
@@ -47,6 +47,20 @@ topology() ->
         {single, [release, status], [{actor, b, {at, [1, 0]}}]},
         {pair, [release, status], [{actor, a, {at, [0, 0]}}, {actor, c, {at, [2, 0]}}]}
     ]).
+
+-doc "Use a second checked target with a distinct output port, reply schemas and slot count.".
+-spec mixed() -> map().
+mixed() ->
+    #{version => 1, actors => #{a => ?MODULE, b => hls_domain_audit_fixture, c => ?MODULE},
+      families => #{}, route_relations => [], startup => [],
+      ingresses => [{commands, {rectangle, [3, 1]}, [
+          {single, [sample, audit, recheck], [{actor, b, {at, [1, 0]}}]},
+          {pair, [release, status], [{actor, a, {at, [0, 0]}}, {actor, c, {at, [2, 0]}}]}
+      ]}],
+      externals => [{replies, out, [installed, refused]}, {report, out, [passed, violation]},
+                    {events, out, [sampled]}],
+      routes => [{{a, reply}, [{external, replies}]}, {{b, reply}, [{external, report}]},
+                 {{b, events}, [{external, events}]}, {{c, reply}, [{external, replies}]}]}.
 
 -doc "Place a checked target on the chosen columns of a 257-actor domain.".
 -spec wide([0..256]) -> map().

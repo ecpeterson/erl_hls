@@ -126,17 +126,21 @@ Use a checked call when consuming a marker cannot establish whether earlier work
 
 ```erlang
 hls_protocol_domain:write_stream(Config, Directory,
-    #{rectangle_fence => {workers, status, installed, rejected},
+    #{rectangle_fence => [{workers, status, installed, rejected},
+                          {sensors, audit, passed, violation},
+                          {sensors, recheck, passed, violation}],
       fence_capacity => 2}).
 ```
 
+For a single call, `rectangle_fence` also accepts the tuple directly. Each target uses one reply format and a common slot count. Targets can have different reply ports, tags, diagnostic widths and slot counts. The replying actor identifies the format, so targets sharing a member must agree on that member’s reply format.
+
 At commissioning, `hls_domain_fabric:fence_addresses(Endpoint)` lists the checked tags. Send `hls_domain_fabric:fence_rectangle(Endpoint, Bounds, {status})` after the covered commands have reached this bank. A request occupies one call slot on the submitting endpoint. The endpoint may be outside the rectangle. The framed port sends one admission and, on acceptance, one typed reply. Empty selections succeed. A refusal reports the first diagnostic selected by the output arbiter. This reply identifies the submitting endpoint. Include the failing site in the diagnostic if the caller needs it.
 
-The default is one outstanding check. Set `fence_capacity` at build time to reserve more, up to the total number of call slots on this target. Once all selected inboxes consume the first call, another check can enter while the first still awaits replies. Disjoint checks can share a local transaction number. Overlapping checks require different numbers. A check that cannot reserve a collector or a call that would reuse a live slot receives `busy`. Releases can still enter through the shared ingress.
+The default is one outstanding check. Set `fence_capacity` at build time to reserve more, up to the total number of call slots on the participating actors. The targets share the pool. A second checked request on a target adds no members or slots. Once all selected inboxes consume the first call, another check can enter while the first still awaits replies. Disjoint checks can share a local transaction number. Overlapping checks require different numbers. A check that cannot reserve a collector or a call that would reuse a live slot receives `busy`. Releases can still enter through the shared ingress.
 
 Each selected member holds its local transaction number until its reply drains. An early refusal frees the representative's host call slot but leaves the remaining members' reservations and the collector occupied. Session replacement abandons the old answer and preserves outstanding obligations until drainage or incarnation change.
 
-Each collector stores one bit per member of the declared target, three flags, the representative index, host slot index, local transaction number and diagnostic payload. Indices use the width of their ranges. Each field has at least one bit. The two-member test target uses 21 bits per check, including an 11-bit diagnostic. These are source storage counts before synthesis.
+Each collector stores one bit per participating actor, three flags, the representative index, host slot index, local transaction number and diagnostic payload. Indices use the width of their ranges. The largest diagnostic sets the payload width. Each field has at least one bit. The two-member test target alone uses 21 bits per check, including an 11-bit diagnostic. Adding one three-slot sensor with two checked requests and a 37-bit diagnostic brings this to 50 bits per check. These are source storage counts before synthesis.
 
 A member must consume the status call before waiting for a later host release on this ingress. The member can retain its reply handle. Use `gen_server:send_request(Endpoint, hls_domain_fabric:fence_request(Bounds, {status}))` to keep the release producer runnable. A timeout cannot identify a failed member or establish that no work ran.
 

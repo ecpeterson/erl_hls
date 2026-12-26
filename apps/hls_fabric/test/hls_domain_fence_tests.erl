@@ -54,6 +54,10 @@ validation_test() ->
         ?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
             hls_domain_fence:enable(#{rectangle_fence => Decl}, Ingress, Bound))
     end,
+    Reject([], Plan),
+    Reject([bad], Plan),
+    Reject([{pair, status, installed, refused}, {pair, status, installed, refused}], Plan),
+    Reject([{pair, status, installed, refused}, {single, release, installed, refused}], Plan),
     Reject({unknown, status, installed, refused}, Plan),
     Reject({pair, release, installed, refused}, Plan),
     Reject({pair, status, refused, installed}, Plan),
@@ -77,3 +81,59 @@ storage(Columns) ->
     Options = #{rectangle_fence => {workers, status, installed, refused}, fence_capacity => 2},
     Stream = hls_domain_fence:enable(Options, Ingress, hls_domain_stream:bind(Descriptor)),
     hls_domain_fence:storage(Stream).
+
+%% Three requests share three physical members and five call slots. Both
+%% checks on the singleton must be interchangeable at the return port.
+-spec mixed_test_() -> term().
+mixed_test_() -> {timeout, 120, fun mixed/0}.
+
+%% Derived widths and independent host schemas must survive the public writer.
+-spec mixed() -> ok.
+mixed() ->
+    Root = filename:join("_build", "fence-" ++ integer_to_list(erlang:system_time(nanosecond))),
+    #{sources := Pair} = Config = config(),
+    Mixed = Config#{sources := [{"apps/hls_fabric/test/hls_domain_audit_fixture.erl", []} | Pair],
+                   topology := {hls_domain_fence_fixture, mixed, []}},
+    Calls = [{pair, status, installed, refused}, {single, audit, passed, violation},
+             {single, recheck, passed, violation}],
+    Opts = #{rectangle_fence => Calls, fence_capacity => 5},
+    try
+        #{} = hls_protocol_domain:write_stream(Mixed, Root, Opts),
+        #{actors := #{a := A, b := B, c := C}, fence :=
+          #{size := 3, capacity := 5, error_bits := 37, key_bits := 2,
+            replies := #{0 := #{bits := 11, port := 0}, 1 := #{bits := 37, port := 1},
+                         2 := #{bits := 11, port := 0}}}} = Bound =
+            hls_domain_wire:load(filename:join(Root, "domain/interface.etf")),
+        ?assertEqual(250, hls_domain_fence:storage(Bound)),
+        ?assertEqual([status], checks(A)),
+        ?assertEqual([audit, recheck], checks(B)),
+        ?assertEqual([status], checks(C)),
+        [begin
+            {_, Replies} = hls_domain_wire:request(B, {fence, {0, 0, 2, 0}}, {Tag}, 1, 1, 1, 2),
+            ?assertEqual([passed, violation], lists:sort(Replies))
+        end || Tag <- [audit, recheck]],
+        incompatible(Mixed, Opts)
+    after
+        file:del_dir_r(Root)
+    end.
+
+%% Inspect the addresses available to each endpoint, including unselected peers.
+-spec checks(map()) -> [atom()].
+checks(#{ingress := Ins}) -> lists:sort([Tag || Tag := #{fence := _} <- Ins]).
+
+%% One additional request on B cannot create three new slots or give the
+%% same sender a second format which the collector would have to remember.
+-spec incompatible(map(), map()) -> ok.
+incompatible(Mixed, Opts) ->
+    #{ingress := Ingress} = Descriptor =
+        hls_protocol_transport:descriptor(hls_protocol_transport:plan(Mixed)),
+    #{actors := Actors = #{b := B}} = Plan = hls_domain_stream:bind(Descriptor),
+    ?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
+        hls_domain_fence:enable(Opts#{fence_capacity := 6}, Ingress, Plan)),
+    #{contract := Contract = #{calls := Calls}, schemas := Schemas = #{passed := Passed}} = B,
+    Changed = B#{contract := Contract#{calls := Calls#{recheck := [different, violation]}},
+                 schemas := Schemas#{different => Passed#{selector := 99}}},
+    ?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
+        hls_domain_fence:enable(Opts#{rectangle_fence := [{single, audit, passed, violation},
+                                                          {single, recheck, different, violation}]},
+                                Ingress, Plan#{actors := Actors#{b := Changed}})).
