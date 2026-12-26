@@ -56,6 +56,22 @@ def interpret(xls: Path, stage: Path, bundle: Path, bench: Path) -> None:
          f'--dslx_stdlib_path={xls}/xls/dslx/stdlib', bench], stage, 'simulate')
 
 
+def startup(xls: Path, stage: Path, mode: str) -> str:
+    """Run the generated lifecycle through two seeded incarnations or an illegal startup cast."""
+    stage.mkdir()
+    bundle = stage / 'source'
+    expression = ('[Output]=init:get_plain_arguments(),'
+                  f'Config=hls_protocol_domain_tests:startup({mode}),'
+                  'hls_protocol_domain:write_stream(Config,Output),halt().')
+    run(['erl', '-noshell', '-eval', expression, '-extra', bundle],
+        stage, 'emit', env=erlang_environment('test'))
+    program = (FIXTURES / 'domain_startup.x.in').read_text()
+    bench = stage / 'domain_startup.x'
+    bench.write_text(program.replace('@@PUBLISH@@', str(mode == 'publish').lower()))
+    interpret(xls, stage, bundle, bench)
+    return digest(bundle / 'source-build.json')
+
+
 def checked_calls(xls: Path, stage: Path) -> dict:
     """Check the generated collector against retained calls, rejection and observer loss."""
     stage.mkdir()
@@ -251,6 +267,7 @@ def main() -> None:
     args = parser.parse_args()
     args.stage.mkdir()
     result = {'release': release_histories(args.xls, args.stage),
+              'startup_sha256': {m: startup(args.xls, args.stage / m, m) for m in ('seed', 'publish')},
               'checks': checked_calls(args.xls, args.stage / 'checks'),
               'release_clock': 'Edge 0 is the first application beat offered after public activation. '
                                'Take is the committing source edge. Receipt TLAST is final output word transfer.',

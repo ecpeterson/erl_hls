@@ -1,0 +1,61 @@
+import domain;
+import domain_codes as codes;
+import actor_0 as counter;
+import actor_1 as relay;
+import axis;
+
+const PUBLISH = @@PUBLISH@@;
+
+// Activate or replace through management. Challenge every initialization
+// edge in the publishing case, including the transfer on the private link.
+fn start(initial: domain::State, epoch: u64) -> domain::State {
+  let begin = domain::tick(initial, domain::Inputs {
+    management_valid: true, expected: epoch - u64:1, target: epoch, transition: epoch,
+    management_op: if epoch == u64:1 { codes::OPERATION_ACTIVATE } else { codes::OPERATION_REPLACE },
+    ..zero!<domain::Inputs>() });
+  let settled = for (_, s): (u32, domain::State) in u32:0..u32:16 {
+    let initializing = s.control.data.lifecycle.phase == codes::PHASE_INITIALIZING;
+    let step = domain::tick(s, domain::Inputs {
+      management_valid: PUBLISH && initializing, management_op: codes::OPERATION_REJECT,
+      incarnation: epoch, boundary_1_0_ready: true, ..zero!<domain::Inputs>() });
+    assert_eq(step.output.app_boundary_1_0_valid, false);
+    assert_eq(step.output.domain_admission && (PUBLISH || !step.output.domain_initialized), false);
+    step.state
+  }(begin.state);
+  let state = settled.control.data.lifecycle;
+  assert_eq(state.current, epoch);
+  assert_eq(state.phase, if PUBLISH { codes::PHASE_FAILED } else { codes::PHASE_READY });
+  assert_eq(state.fault, if PUBLISH { codes::FAULT_INITIALIZATION_FAILURE } else { codes::FAULT_NONE });
+  settled
+}
+
+// A public add of three must report 7 + 4 + 3 exactly once on each fresh lifetime.
+fn add(initial: domain::State, epoch: u64) -> domain::State {
+  let request = counter::bits_from_add(counter::Add { request: u32:9, value: u32:3 });
+  let packet = uN[66]:0 ++ u8:2 ++ u16:0 ++ (counter::Tag::ADD as u8) ++
+               (request as bits[axis::PAYLOAD_BITS]);
+  let (done, count) = for (i, (s, n)): (u32, (domain::State, u32)) in u32:0..u32:16 {
+    let step = domain::tick(s, domain::Inputs {
+      ingress_valid: i == u32:0, ingress_data: packet, incarnation: epoch,
+      boundary_1_0_ready: true, ..zero!<domain::Inputs>() });
+    let observed = step.output;
+    assert_eq(observed.domain_admission && (i > u32:0 || observed.app_ingress_ready), true);
+    if observed.app_boundary_1_0_valid {
+      let result = axis::frame_from_bits(observed.app_boundary_1_0_data);
+      assert_eq(result.header.op, relay::Tag::VALUE as u8);
+      assert_eq(relay::value_from_bits(result.payload), relay::Value {request: u32:9, value: u32:14});
+    } else { () };
+    (step.state, n + observed.app_boundary_1_0_valid as u32)
+  }((initial, u32:0));
+  assert_eq(count, u32:1);
+  done
+}
+
+#[test]
+fn startup_test() {
+  let first = start(zero!<domain::State>(), u64:1);
+  if !PUBLISH {
+    let changed = add(first, u64:1);
+    let _done = add(start(changed, u64:2), u64:2);
+  } else { () }
+}
