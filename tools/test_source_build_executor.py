@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,39 @@ class SourceBuildExecutorTests(unittest.TestCase):
         """Compile a selected immutable input bundle through the shared cache into a managed output."""
         return driver.compile_build(self.xls, directory or self.bundle, output=output or self.output,
                                     cache=self.cache, timeout=10)
+
+    def test_skip_bdd_cli_and_cache(self) -> None:
+        """Switch the full request while keeping conversions and both warm releases reusable."""
+        ordinary = driver.plan_build(self.xls, self.bundle)
+        self.assertNotIn('skip_bdd', ordinary['request'])
+        first = self.compile()
+        count = len(self.invocations())
+        args = [sys.executable, driver.__file__, self.xls, self.bundle, '--skip-bdd',
+                '--output', self.output, '--cache', self.cache]
+        preview = json.loads(subprocess.check_output([*args, '--dry-run']))
+        self.assertEqual(len(self.invocations()), count)
+        self.assertIs(preview['request']['skip_bdd'], True)
+        self.assertNotEqual(preview['request_sha256'], ordinary['request_sha256'])
+        self.assertEqual(preview['source_build_sha256'], ordinary['source_build_sha256'])
+        flag = '--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains'
+        for before, after in zip(ordinary['units'], preview['units'], strict=True):
+            convert, optimize, codegen = before['commands']
+            self.assertEqual(optimize['arguments'], [convert['output']])
+            self.assertEqual(after['commands'][0], convert)
+            self.assertEqual(after['commands'][1]['arguments'], [flag, convert['output']])
+            self.assertEqual(after['commands'][2], codegen)
+        subprocess.run(args, check=True, stdout=subprocess.PIPE)
+        second = self.output.resolve(strict=True)
+        self.assertNotEqual(first, second)
+        compiled = json.loads((second/'compiled.json').read_text())
+        self.assertEqual(compiled['build_request']['descriptor'], preview['request'])
+        self.assertEqual([call['command'] for call in self.invocations()[count:]],
+                         [cmd['command'] for unit in preview['units'] for cmd in unit['commands'][1:]])
+        count = len(self.invocations())
+        self.assertEqual(self.compile(), first)
+        self.assertEqual(driver.compile_build(self.xls, self.bundle, output=self.output,
+                                              cache=self.cache, skip_bdd=True), second)
+        self.assertEqual(len(self.invocations()), count)
 
     def test_preview_and_execution_use_identical_relative_commands(self) -> None:
         """Preview is read-only; cold execution preserves explicit schedules and relative product listings."""

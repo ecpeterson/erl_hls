@@ -2,6 +2,29 @@
 -moduledoc "Checked source-build receipt correlation and byte-tamper tests.".
 -include_lib("eunit/include/eunit.hrl").
 
+%% Recompute the hashes after every edit to exercise command validation itself.
+-spec optimizer_receipt_test() -> ok.
+optimizer_receipt_test() ->
+    with_directory(fun(Root) ->
+        {SourceBuild, Receipt} = fixture(Root),
+        #{<<"build_request">> := #{<<"descriptor">> := Request}} = Receipt,
+        [Unit] = maps:get(<<"units">>, Request),
+        [Convert, Optimize, Codegen] = maps:get(<<"commands">>, Unit),
+        [Raw] = maps:get(<<"arguments">>, Optimize),
+        Flag = <<"--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>,
+        Options = Request#{<<"skip_bdd">> => true},
+        Opt = Optimize#{<<"arguments">> := [Flag, Raw]},
+        Commands = Unit#{<<"commands">> := [Convert, Opt, Codegen]},
+        Selected = Options#{<<"units">> := [Commands]},
+        ok = write_receipt(Root, reidentify_request(Receipt, Selected)),
+        ?assertMatch(#{rtl := [<<"core.v">>]}, hls_source_build_receipt:validate(Root, SourceBuild)),
+        rejected(Root, SourceBuild, reidentify_request(Receipt, Options)),
+        rejected(Root, SourceBuild, reidentify_request(Receipt, maps:remove(<<"skip_bdd">>, Selected))),
+        Other = Optimize#{<<"arguments">> := [<<"--skip_passes=bdd_cse">>, Raw]},
+        Different = Unit#{<<"commands">> := [Convert, Other, Codegen]},
+        rejected(Root, SourceBuild, reidentify_request(Receipt, Options#{<<"units">> := [Different]}))
+    end).
+
 %% Exact receipt relations pass; changed identities, provenance or products reject.
 -spec receipt_correlation_test() -> ok.
 receipt_correlation_test() ->
