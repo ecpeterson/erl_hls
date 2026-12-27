@@ -2,7 +2,7 @@
 -moduledoc "Finite feedback producer: three source-ordered batches, triggered by the sink's ordinary result messages.".
 -behaviour(hls_statem).
 -compile({parse_transform,hls_pack}).
--export([init/1, sending/3, topology/0, contention/0, unsupported/1, isolated/0, partitioned/0, framed/0]).
+-export([init/1, sending/3, topology/0, contention/0, unsupported/1, isolated/0, observers/1, partitioned/0, framed/0]).
 -hls_data(cell).
 -hls_phases([sending]).
 -hls_outputs([early,open,later]).
@@ -54,6 +54,14 @@ unsupported(ingresses) -> (topology())#{ingresses:=[{Name,{rectangle,[1,1]},[{al
 -spec isolated() -> map().
 isolated() -> (topology())#{actors:=#{left=>?MODULE},
     routes:=[{{left,P},[{external,monitor}]}||P<-[early,open,later]]}.
+
+-doc "Fan out one producer's batches to Count independently stalled external recipients.".
+-spec observers(pos_integer()) -> map().
+observers(Count) ->
+    IDs = lists:seq(1, Count),
+    Recipients = [{external, ID} || ID <- IDs],
+    (isolated())#{externals := [{ID, out, [value, go]} || ID <- IDs],
+                  routes := [{{left, Port}, buffered, Recipients} || Port <- [early, open, later]]}.
 
 -doc "Adds host totals for both producers, so a sparse native subset must preserve the global host retirement mask.".
 -spec partitioned() -> map().
