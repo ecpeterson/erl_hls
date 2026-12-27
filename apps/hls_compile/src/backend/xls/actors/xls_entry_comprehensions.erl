@@ -146,7 +146,7 @@ expand_set(
     Field,
     Members,
     {clause, _, [Pattern = {cons, _, {var, _, Head}, Tail = {var, _, Rest}}], [], Body},
-    [{clause, EL, [{nil, _}], [], Empty}],
+    [{clause, _, [{nil, _}], [], Empty}],
     Bound,
     State0 = #{copies := Copies}
 ) when
@@ -166,35 +166,45 @@ expand_set(
     ),
     {Name, State3} = fresh(State2#{copies := Copies}),
     Set = {var, L, Name},
-    {Pairs, State} = lists:mapfoldl(
-        fun(Member, Acc) ->
-            {Test, Next} = fresh(Acc),
-            Flag = {var, L, Test},
-            Singleton = {cons, L, {atom, L, Member}, {nil, L}},
-            Probe = {match, L, Flag, set_call(L, intersects, Set, Singleton)},
+    Choices = [
+        begin
             Bind =
                 case Rest of
                     '_' -> [];
-                    _ -> [{match, L, Tail, set_call(L, difference, Set, Singleton)}]
+                    _ -> [{match, L, Tail, set_call(L, difference, Set, [Member])}]
                 end,
             Selected = substitute(Nonempty, #{Head => Member}, #{}),
-            {{Probe, {clause, L, [], [[Flag]], Bind ++ Selected}}, Next}
-        end,
-        State3,
-        Members
-    ),
-    {Probes, Clauses} = lists:unzip(Pairs),
-    Fallback = {clause, EL, [], [[{atom, EL, true}]], Default},
-    Choice = {'if', L, Clauses ++ [Fallback]},
-    Block = {block, L, [{match, L, Set, Field} | Probes] ++ [Choice]},
+            {Member, Bind ++ Selected}
+        end
+     || Member <- Members
+    ],
+    {Selection, State} = select_head(L, Set, Choices ++ [{[], Default}], State3),
+    Block = {block, L, [{match, L, Set, Field} | Selection]},
     {Block, maps:merge(EmptyBound, BodyBound), State};
 expand_set(L, _, _, _, _, _, _) ->
     error({unsupported_entry_set_pattern, L}).
 
+%% The smallest member wins. The empty arm is always the rightmost leaf,
+%% so every left half is a literal set tested by one intersection.
+-spec select_head(erl_anno:anno(), tuple(), [{atom() | [], [term()]}], state()) ->
+    {[term()], state()}.
+select_head(_, _, [{_, Body}], State) ->
+    {Body, State};
+select_head(L, Set, Choices, State0) ->
+    {Left, Right} = lists:split(length(Choices) div 2, Choices),
+    {Name, State1} = fresh(State0),
+    Flag = {var, L, Name},
+    Probe = {match, L, Flag, set_call(L, intersects, Set, [M || {M, _} <- Left])},
+    {First, State2} = select_head(L, Set, Left, State1),
+    {Later, State} = select_head(L, Set, Right, State2),
+    Arms = [{clause, L, [], [[Flag]], First}, {clause, L, [], [[{atom, L, true}]], Later}],
+    {[Probe, {'if', L, Arms}], State}.
+
 %% Use the same typed set primitives as an explicit membership test and removal.
--spec set_call(erl_anno:anno(), intersects | difference, tuple(), tuple()) -> tuple().
-set_call(L, Op, Set, Singleton) ->
-    {call, L, {remote, L, {atom, L, hls_set}, {atom, L, Op}}, [Set, Singleton]}.
+-spec set_call(erl_anno:anno(), intersects | difference, tuple(), [atom()]) -> tuple().
+set_call(L, Op, Set, Members) ->
+    Literal = lists:foldr(fun(M, Tail) -> {cons, L, {atom, L, M}, Tail} end, {nil, L}, Members),
+    {call, L, {remote, L, {atom, L, hls_set}, {atom, L, Op}}, [Set, Literal]}.
 
 %% A literal domain has no runtime evaluation to move or suppress.
 -spec comprehension(erl_anno:anno(), term(), [term()], names(), state()) -> {term(), state()}.
