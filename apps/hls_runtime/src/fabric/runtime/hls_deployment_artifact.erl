@@ -550,15 +550,13 @@ check_ingress(
     ok = hls_logical_identity:validate(Id),
     CheckedTargets = [check_target(Target) || Target <- Targets],
     TargetIds = [TargetId || {TargetId, _, _} <- CheckedTargets],
-    Selectors = [Selector || {_, Selector, _} <- CheckedTargets],
     true = length(TargetIds) =:= length(lists:usort(TargetIds)),
-    true = length(Selectors) =:= length(lists:usort(Selectors)),
     TargetSchemas = maps:from_list([{TargetId, Schemas} || {TargetId, _, Schemas} <- CheckedTargets]),
     CheckedBindings = [
         check_recipient(Binding, Devices, Shape, TargetSchemas, Layout)
      || Binding <- Bindings
     ],
-    [
+    Dispatch = [
         begin
             TargetBindings = [
                 Binding
@@ -573,18 +571,22 @@ check_ingress(
                         maps:get(Schema, Catalog)
                      || #{schemas := Catalog} <- TargetBindings
                     ],
-                    true = length(lists:usort(Codecs)) =:= 1
+                    [#{selector := Op}] = lists:usort(Codecs),
+                    [{Selector, Schema}, {Selector, Op}]
                 end
-             || Schema <- maps:get(TargetId, TargetSchemas)
+             || Schema <- Schemas
             ]
         end
-     || TargetId <- TargetIds
+     || {TargetId, Selector, Schemas} <- CheckedTargets
     ],
+    %% Both the host tag and the wire opcode must disambiguate a shared selector.
+    Keys = lists:flatten(Dispatch),
+    true = length(Keys) =:= length(lists:usort(Keys)),
     {Id, lists:usort([Device || {_, Device} <- CheckedBindings])};
 check_ingress(_, _, _) ->
     error(invalid_ingress_shape).
 
-%% Target selectors are byte-sized and name at least one accepted schema.
+%% Target selectors are two bits wide and name at least one accepted schema.
 -spec check_target(term()) -> {term(), 0..3, [atom()]}.
 check_target(#{id := Id, selector := Selector, schemas := Schemas} = Target) when
     map_size(Target) =:= 3,

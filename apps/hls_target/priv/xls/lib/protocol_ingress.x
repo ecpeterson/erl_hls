@@ -5,13 +5,13 @@ import hls_spatial_router as spatial;
 pub struct Domain { valid: bool, mask: bits[axis::FRAME_BITS], value: bits[axis::FRAME_BITS] }
 // One elaborated recipient at a checked coordinate; absent entries cannot receive.
 pub struct Point { present: bool, x: u16, y: u16 }
-// One selector's exact source schemas and dense actor-indexed recipient table.
-pub struct Target<N: u32, D: u32> { points: Point[N], domains: Domain[D] }
+// One logical target's selector, exact source schemas and dense actor-indexed recipient table.
+pub struct Target<N: u32, D: u32> { selector: u2, points: Point[N], domains: Domain[D] }
 // Checked packet decoding; invalid commands must never enter the pending register.
 pub struct Decoded<N: u32> { frame: bits[axis::FRAME_BITS], selected: bits[N], canonical: bool }
 
 // Decode the ordinary flattened SpatialFrame (rectangle, selector, Frame struct).
-// N>=1, 1<=T<=4, D>=1, 1<=width,height<=65536; tables come from source binding.
+// N>=1, T>=1, D>=1, 1<=width,height<=65536; tables come from source binding.
 pub fn decode<N: u32, D: u32, T: u32>(packet: bits[axis::FRAME_BITS + u32:66], targets: Target<N,D>[T], width: u32, height: u32) -> Decoded<N> {
   let bounds = spatial::Rectangle { x0: packet[(axis::FRAME_BITS + u32:50)+:u16], y0: packet[(axis::FRAME_BITS + u32:34)+:u16],
     x1: packet[(axis::FRAME_BITS + u32:18)+:u16], y1: packet[(axis::FRAME_BITS + u32:2)+:u16] };
@@ -29,7 +29,8 @@ pub fn decode<N: u32, D: u32, T: u32>(packet: bits[axis::FRAME_BITS + u32:66], t
       let p = target.points[j];
       mask | (((p.present && spatial::contains(bounds, p.x, p.y)) as bits[N]) << j)
     }(bits[N]:0);
-    if (selector as u32) == k { Decoded<N> { frame, selected, canonical: bounded && canonical } }
+    // The planner checks disjoint opcodes for targets sharing a selector.
+    if selector == target.selector && canonical { Decoded<N> { frame, selected, canonical: bounded } }
     else { decoded }
   }(Decoded<N> { frame, selected: bits[N]:0, canonical: false })
 }

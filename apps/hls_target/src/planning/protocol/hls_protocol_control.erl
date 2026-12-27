@@ -11,7 +11,7 @@
 -doc "One checked rectangle target with canonical receiver domains and globally indexed coordinates. Placement can leave its recipient list empty.".
 -type target() :: #{
     id := hls_logical_topology:id(),
-    selector := non_neg_integer(),
+    selector := 0..3,
     schemas := [atom()],
     domains := [
         #{
@@ -72,7 +72,7 @@
 %% Paths are project-relative and resolved in the named owner's installed support tree.
 -type dependency() :: #{owner := compiler | fabric | target, file := binary()}.
 
--doc "Plans zero or one rectangle ingress with one to four targets, each with nonempty explicit schemas and recipients. Every recipient of a target must have identical canonical encodings and ordered field names/types. Coordinates are inclusive within dimensions 1..65536. Rejects ambiguous recipients, incompatible encodings and unsupported shapes. Delivery uses the selected ordinary frame layout inside SpatialFrame, one registered command, and independent per-actor consumption. One postponed head can block later host commands; this establishes neither capacity nor progress.".
+-doc "Plans zero or one rectangle ingress with nonempty targets, schemas and recipients. The first four targets receive distinct selectors. Each later target takes the lowest selector with disjoint tags and opcodes or raises a control diagnostic. Every recipient of a target must have identical canonical encodings and ordered field names/types. Coordinates are inclusive within dimensions 1..65536. Rejects ambiguous recipients, incompatible encodings and unsupported shapes. Delivery uses the selected ordinary frame layout inside SpatialFrame, one registered command, and independent per-actor consumption. One postponed head can block later host commands; this establishes neither capacity nor progress.".
 -spec plan(#{
     topology := #{
         actors := [
@@ -99,15 +99,19 @@ plan(#{
     },
     modules := Modules
 }) when
-    W > 0, W =< 65536, H > 0, H =< 65536, length(Targets) > 0, length(Targets) =< 4
+    W > 0, W =< 65536, H > 0, H =< 65536, length(Targets) > 0
 ->
-    Bound = [
-        hls_diagnostic:with_context(
-            #{ingress => Id, target => maps:get(id, T, unknown)},
-            fun() -> target(T, K, Actors, Modules, W, H) end
-        )
-     || {K, T} <- lists:enumerate(0, Targets)
-    ],
+    {Bound, _} = lists:mapfoldl(
+        fun(T, Previous) ->
+            Checked = hls_diagnostic:with_context(
+                #{ingress => Id, target => maps:get(id, T, unknown)},
+                fun() -> target(T, Previous, Actors, Modules, W, H) end
+            ),
+            {Checked, [Checked | Previous]}
+        end,
+        [],
+        Targets
+    ),
     #{input_bits := Bits} = rectangle_hardware(Layout),
     #{
         kind => rectangle,
@@ -131,7 +135,7 @@ plan(#{topology := #{ingresses := Ingresses}}) ->
     hls_diagnostic:raise(
         control,
         unsupported_protocol_ingress,
-        <<"Use at most one rectangle ingress, with dimensions 1..65536 and one to four targets.">>,
+        <<"Use at most one rectangle ingress, with dimensions 1..65536 and at least one target.">>,
         #{ingresses => Ingresses}
     ).
 
@@ -188,6 +192,41 @@ host_ingresses(
         }
     ].
 
+%% Preserve distinct addresses while there are free selectors. A shared address
+%% must identify a unique target both by host tag and by ordinary frame opcode.
+-spec selector([target()], [map()]) -> 0..3.
+selector(Previous, _) when length(Previous) < 4 ->
+    length(Previous);
+selector(Previous, Domains) ->
+    Keys = dispatch_keys(Domains),
+    Conflicts = [
+        S
+     || #{selector := S, domains := Ds} <- Previous,
+        not ordsets:is_disjoint(Keys, dispatch_keys(Ds))
+    ],
+    case lists:seq(0, 3) -- Conflicts of
+        [First | _] ->
+            First;
+        [] ->
+            hls_diagnostic:raise(
+                control,
+                ingress_selector_exhausted,
+                <<"No rectangle selector remains with disjoint tags and opcodes.">>,
+                #{keys => Keys}
+            )
+    end.
+
+%% Domain values use the source header layout, before the spatial wire permutation.
+-spec dispatch_keys([map()]) -> ordsets:ordset(atom() | byte()).
+dispatch_keys(Domains) ->
+    Offset = hls_frame_layout:header_offset(op),
+    ordsets:from_list(
+        lists:append([
+            [Tag, (Value bsr Offset) band 16#ff]
+         || #{tag := Tag, value := Value} <- Domains
+        ])
+    ).
+
 %% Different targets may reuse recipients; a target may not deliver duplicate copies.
 -spec target(
     #{
@@ -196,13 +235,13 @@ host_ingresses(
         recipients := [#{actor := hls_logical_topology:id(), at := [non_neg_integer()]}],
         atom() => term()
     },
-    non_neg_integer(),
+    [target()],
     [#{id := hls_logical_topology:id(), module := module(), atom() => term()}],
     #{module() => hls_local_actor:source() | hls_local_actor:artifact()},
     pos_integer(),
     pos_integer()
 ) -> target().
-target(#{id := Id, schemas := Schemas, recipients := Recipients}, Selector, Actors, Modules, W, H) ->
+target(#{id := Id, schemas := Schemas, recipients := Recipients}, Previous, Actors, Modules, W, H) ->
     case Recipients of
         [] ->
             hls_diagnostic:raise(
@@ -257,7 +296,7 @@ target(#{id := Id, schemas := Schemas, recipients := Recipients}, Selector, Acto
         [Domains] ->
             #{
                 id => Id,
-                selector => Selector,
+                selector => selector(Previous, Domains),
                 schemas => Schemas,
                 domains => Domains,
                 recipients => [maps:remove(schemas, P) || P <- Points]

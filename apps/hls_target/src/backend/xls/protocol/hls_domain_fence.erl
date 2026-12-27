@@ -98,7 +98,15 @@ bind({Id, Request, Success, Error}, Targets, Actors, Outputs, {Addresses, Replie
     Success =/= Error
 ->
     {T, Members} =
-        case [Target || Target = #{id := Name} <- Targets, Name =:= Id] of
+        %% A different target may share both the selector and the actor.
+        case
+            [
+                Target
+             || Target = #{id := Name, schemas := Tags} <- Targets,
+                Name =:= Id,
+                lists:member(Request, Tags)
+            ]
+        of
             [#{selector := Selector, recipients := [_ | _] = Rs}] ->
                 {Selector, [I || #{index := I} <- Rs]};
             _ ->

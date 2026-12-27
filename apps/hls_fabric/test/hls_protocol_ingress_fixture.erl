@@ -54,13 +54,16 @@ running(cast,#work{n=N},C) when N =< 7 -> {repeat_phase,C#cell{sum=C#cell.sum+N}
 running(cast,#work{},C) -> {running,C,fail};
 running(cast,#ack{},C) -> {running,C,consume}.
 
--doc "Builds two independently consumed rectangle recipients plus a source feedback relay. The second target names only the first recipient.".
+-doc "Builds two recipients and a feedback relay. Work to both and acknowledgment to the first share selector zero.".
 -spec topology() -> map().
 topology() -> #{version=>1,actors=>#{a=>?MODULE,b=>?MODULE,relay=>hls_protocol_startup_peer},
     families=>#{},route_relations=>[],startup=>[{a,[#open{key=7}]},{b,[#open{key=7}]}],
     ingresses=>[{host,{rectangle,[3,2]},[
       {cells,[work],[{actor,a,{at,[0,0]}},{actor,b,{at,[2,1]}}]},
-      {first,[work],[{actor,a,{at,[0,0]}}]}]}],
+      {first,[work],[{actor,a,{at,[0,0]}}]},
+      {wake_b,[ack],[{actor,b,{at,[2,1]}}]},
+      {wake_both,[ack],[{actor,a,{at,[0,0]}},{actor,b,{at,[2,1]}}]},
+      {wake_first,[ack],[{actor,a,{at,[0,0]}}]}]}],
     externals=>[{monitor,out,[sample,ack]}],
     routes=>[{{a,monitor},[{external,monitor}]},{{b,monitor},[{external,monitor}]},
       {{a,peer},[{actor,relay}]},{{b,peer},[{actor,relay}]},

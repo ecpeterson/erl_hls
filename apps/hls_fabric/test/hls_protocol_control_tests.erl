@@ -54,6 +54,32 @@ binding_test() ->
     #{topology := Topology} = Bundle,
     ?assertEqual(none, hls_protocol_control:plan(Bundle#{topology := Topology#{ingresses := []}})).
 
+%% Distinct selectors stay stable. Later targets may share only when both
+%% the host name and ordinary operation number unambiguously identify them.
+-spec selector_sharing_test() -> ok.
+selector_sharing_test() ->
+    Common = artifact([work, wake], u32),
+    Reversed = artifact([wake, work], u32),
+    Existing = [#{id => Id, schemas => [work], recipients => [#{actor => left, at => [0, 0]}]}
+        || Id <- [a, b, c, d]],
+    Check = fun(Other, Tag) ->
+        Extra = [#{id => Id, schemas => [Tag], recipients => [#{actor => right, at => [1, 0]}]}
+            || Id <- [e, f]],
+        hls_protocol_control:plan(#{frame_layout => hls_frame_layout:default(),
+            modules => #{first => Common, second => Other},
+            topology => #{actors => [#{id => left, module => first}, #{id => right, module => second}],
+                ingresses => [#{id => host, kind => rectangle, shape => [2, 1],
+                    targets => Existing ++ Extra}]}})
+    end,
+    Plan = #{input_bits := 194, targets := Targets} = Check(Common, wake),
+    ?assertEqual([0, 1, 2, 3, 0, 1], [S || #{selector := S} <- Targets]),
+    #{targets := Native} = hls_protocol_control:project(Plan, [1]),
+    ?assertEqual([0, 1], [S || #{selector := S, recipients := [_]} <- Native]),
+    lists:foreach(fun(Tag) ->
+        ?assertError({hls_diagnostic, #{stage := control, code := ingress_selector_exhausted,
+            context := #{target := e}}}, Check(Reversed, Tag))
+    end, [wake, work]).
+
 %% Valid destination schemas must agree on operation numbers and exact scalar types.
 -spec mismatched_codec_test() -> ok.
 mismatched_codec_test() ->
