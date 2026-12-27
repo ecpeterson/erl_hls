@@ -255,7 +255,7 @@ checked_rtl(Directory, Expected, Actual) when is_map(Expected), is_map(Actual) -
     Sorted = lists:usort(Sorted),
     Sorted.
 
-%% Rows are canonical, unique, bounded and checked against the release bytes they name.
+%% Callers check the sorted product inventory or the source's exact RTL order.
 -spec checked_rows(file:filename_all(), [map()]) -> [binary()].
 checked_rows(Directory, Rows) ->
     true = is_list(Rows) andalso Rows =/= [] andalso length(Rows) =< ?MAX_FILES,
@@ -269,8 +269,7 @@ checked_rows(Directory, Rows) ->
         end
      || Row <- Rows
     ],
-    Names = lists:sort(Names),
-    Names = lists:usort(Names),
+    true = length(Names) =:= length(lists:usort(Names)),
     {_Used, Names} = lists:foldl(
         fun(#{<<"file">> := Name, <<"sha256">> := Expected}, {Used, Acc}) ->
             Bytes = read(filename:join(Directory, Name), ?MAX_PRODUCT_BYTES - Used),

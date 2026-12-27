@@ -17,7 +17,7 @@ optimizer_receipt_test() ->
         Commands = Unit#{<<"commands">> := [Convert, Opt, Codegen]},
         Selected = Options#{<<"units">> := [Commands]},
         ok = write_receipt(Root, reidentify_request(Receipt, Selected)),
-        ?assertMatch(#{rtl := [<<"core.v">>]}, hls_source_build_receipt:validate(Root, SourceBuild)),
+        ?assertMatch(#{rtl := [<<"adapter.sv">>, <<"core.v">>]}, hls_source_build_receipt:validate(Root, SourceBuild)),
         rejected(Root, SourceBuild, reidentify_request(Receipt, Options)),
         rejected(Root, SourceBuild, reidentify_request(Receipt, maps:remove(<<"skip_bdd">>, Selected))),
         Other = Optimize#{<<"arguments">> := [<<"--skip_passes=bdd_cse">>, Raw]},
@@ -32,7 +32,7 @@ receipt_correlation_test() ->
         {SourceBuild, Receipt} = fixture(Root),
         Implementation = maps:get(<<"sha256">>, maps:get(<<"implementation">>, Receipt)),
         ?assertEqual(
-            #{implementation => Implementation, rtl => [<<"core.v">>]},
+            #{implementation => Implementation, rtl => [<<"adapter.sv">>, <<"core.v">>]},
             hls_source_build_receipt:validate(Root, SourceBuild)
         ),
         ChangedImplementation = update(
@@ -54,6 +54,7 @@ receipt_correlation_test() ->
         rejected(Root, SourceBuild, ChangedProducts),
         ProductRows = maps:get(<<"files">>, maps:get(<<"products">>, Receipt)),
         rejected(Root, SourceBuild, reidentify_products(Receipt, tl(ProductRows))),
+        rejected(Root, SourceBuild, reidentify_products(Receipt, lists:reverse(ProductRows))),
         Extra = <<"unrelated product\n">>,
         ok = file:write_file(filename:join(Root, "unexpected.bin"), Extra),
         ExtraRows = lists:sort(
@@ -63,6 +64,8 @@ receipt_correlation_test() ->
         rejected(Root, SourceBuild, reidentify_products(Receipt, ExtraRows)),
         Rtl = maps:get(<<"rtl">>, Receipt),
         rejected(Root, SourceBuild, Receipt#{<<"rtl">> := Rtl#{<<"network">> := []}}),
+        Reversed = lists:reverse(maps:get(<<"network">>, Rtl)),
+        rejected(Root, SourceBuild, Receipt#{<<"rtl">> := Rtl#{<<"network">> := Reversed}}),
         Request0 = maps:get(<<"descriptor">>, maps:get(<<"build_request">>, Receipt)),
         [RequestUnit0] = maps:get(<<"units">>, Request0),
         [Convert, Optimize, Codegen0] = maps:get(<<"commands">>, RequestUnit0),
@@ -100,7 +103,8 @@ fixture(Root) ->
         <<"target_projection_sha256">> => binary:copy(<<"c">>, 64)
     },
     Metadata = #{<<"backend">> => <<"source_protocol">>},
-    SourceRtl = #{<<"network">> => [<<"core.v">>]},
+    %% A generated core precedes its wrapper even if the wrapper sorts first.
+    SourceRtl = #{<<"network">> => [<<"core.v">>, <<"adapter.sv">>]},
     SourceUnits = [
         #{
             <<"directory">> => <<"network">>,
@@ -111,7 +115,7 @@ fixture(Root) ->
             <<"output">> => <<"core.v">>,
             <<"dslx_path">> => [],
             <<"codegen_flags">> => [],
-            <<"rtl">> => [<<"core.v">>]
+            <<"rtl">> => maps:get(<<"network">>, SourceRtl)
         }
     ],
     SourceBuild = iolist_to_binary(
@@ -125,6 +129,8 @@ fixture(Root) ->
         })
     ),
     ok = file:write_file(filename:join(Root, "source-build.json"), SourceBuild),
+    Wrapper = <<"module adapter; endmodule\n">>,
+    ok = file:write_file(filename:join(Root, "adapter.sv"), Wrapper),
     ok = file:make_dir(filename:join(Root, "network")),
     Files = [
         {<<"core.v">>, <<"module core; endmodule\n">>},
@@ -199,6 +205,7 @@ fixture(Root) ->
     },
     Implementation = Realization#{<<"sha256">> => identity(Realization)},
     CoreRow = hd(ProductRows),
+    WrapperRow = #{<<"file">> => <<"adapter.sv">>, <<"sha256">> => hash(Wrapper)},
     Receipt = #{
         <<"version">> => 2,
         <<"source_build_sha256">> => hash(SourceBuild),
@@ -209,7 +216,7 @@ fixture(Root) ->
         <<"implementation">> => Implementation,
         <<"xls_tools">> => Tools,
         <<"units">> => [],
-        <<"rtl">> => #{<<"network">> => [CoreRow]},
+        <<"rtl">> => #{<<"network">> => [CoreRow, WrapperRow]},
         <<"eligible">> => false,
         <<"native_measured">> => false
     },
