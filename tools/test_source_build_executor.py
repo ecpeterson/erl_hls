@@ -157,6 +157,33 @@ class SourceBuildExecutorTests(unittest.TestCase):
                                               cache=self.cache, skip_bdd=True), second)
         self.assertEqual(len(self.invocations()), count)
 
+    def test_optimizer_level(self) -> None:
+        """An explicit level changes the optimizer and downstream stages only."""
+        ordinary = self.compile()
+        self.assertNotIn('opt_level', driver.plan_build(self.xls, self.bundle)['request'])
+        args = [sys.executable, driver.__file__, self.xls, self.bundle, '--opt-level', '1',
+                '--skip-bdd', '--skip-proc-state-narrow', '--output', self.output, '--cache', self.cache]
+        preview = json.loads(subprocess.check_output([*args, '--dry-run']))
+        self.assertEqual(preview['request']['opt_level'], 1)
+        for unit in preview['units']:
+            convert, optimize, _ = unit['commands']
+            passes, level, raw = optimize['arguments']
+            self.assertIn('proc_state_narrow', passes)
+            self.assertIn('bdd_cse', passes)
+            self.assertEqual((level, raw), ('--opt_level=1', convert['output']))
+        count = len(self.invocations())
+        subprocess.run(args, check=True, stdout=subprocess.PIPE)
+        release = self.output.resolve(strict=True)
+        self.assertNotEqual(release, ordinary)
+        self.assertEqual(json.loads((release / 'compiled.json').read_text())['build_request']['descriptor'],
+                         preview['request'])
+        self.assertEqual([call['stage'] for call in self.invocations()[count:]],
+                         ['opt', 'codegen'] * len(preview['units']))
+        self.assertEqual(self.compile(), ordinary)
+        for invalid in (0, 4, True, 1.5):
+            with self.assertRaisesRegex(ValueError, 'opt_level'):
+                driver.plan_build(self.xls, self.bundle, opt_level=invalid)
+
     def test_proc_state_narrowing(self) -> None:
         """The simulation switch composes with BDD exclusions and reuses only the input IR."""
         args = [sys.executable, driver.__file__, self.xls, self.bundle, '--skip-proc-state-narrow',
