@@ -120,6 +120,22 @@ Timeout, disconnect or retirement can leave a partially consumed rectangle. Repl
 
 Each receipt belongs to one managed domain and incarnation. The [partition stream](source-protocol.md) already fans global rectangle commands out to device roles in order. A distributed consumption fence would need a correlated receipt from each selected role and a failure outcome when any role is lost after partial delivery.
 
+### Fencing retained point calls
+
+If several calls must reach their actors before a release can run, issue them together and collect their answers later.
+
+```erlang
+[Left, Right] = hls_domain_batch:send(
+    [{A, {sample, 1}}, {B, {sample, 2}}], {sync}, 5000),
+ok = hls_domain_fabric:cast_rectangle(A, Bounds, {release}),
+{reply, First} = gen_server:receive_response(Left, 5000),
+{reply, Second} = gen_server:receive_response(Right, 5000).
+```
+
+Declare the inert `sync` cast on one rectangle target covering both endpoints. The batch checks their backend, incarnation, marker encoding and target before dispatch. It observes every point admission before sending one consumed marker over the bounding box. Earlier point work must drain at each selected inbox first. The marker can reach other actors in the box. Each call still owns a separate reply and can report an application error.
+
+Budget mailbox and reply slots for the whole group. No call can postpone its own consumption until the marker or release. A single timeout covers binding, admissions and the marker. Failure abandons local observations. Already submitted commands can still take effect.
+
 ### Checking a rectangle
 
 Use a checked call when consuming a marker cannot establish whether earlier work succeeded. Give every member of a target the same status call, an empty success record and one diagnostic record. The status must remember earlier failures across later writes.

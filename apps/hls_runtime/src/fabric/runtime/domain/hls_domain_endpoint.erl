@@ -12,10 +12,13 @@ calls and ignores new casts while delivering retained output. It never follows a
 %% OTP callbacks.
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
+%% A batch observes admission through a revocable alias. Ordinary tokens
+%% follow the lifetime of the transport process.
+-type observer() :: reference() | {batch, reference()} | none.
 %% An observer retains completion ownership; transport tokens observe admission separately.
 -type pending() :: #{
     from := gen_server:from() | none,
-    token := reference() | none,
+    token := observer(),
     mode := call | cast
 }.
 %% A deferred output acquires one recipient for this endpoint's lifetime.
@@ -25,6 +28,7 @@ calls and ignores new casts while delivering retained output. It never follows a
     cast := pos_integer(),
     call := non_neg_integer(),
     addresses => #{atom() => map()},
+    markers => #{atom() => map()},
     fences => #{atom() => map()},
     recipients => recipients()
 }.
@@ -65,6 +69,38 @@ handle_call({'$hls_submit', Token, Mode, Message}, From, State) when
     is_reference(Token), (Mode =:= call orelse Mode =:= cast)
 ->
     issue(Mode, Message, From, Token, State);
+%% Refuse a new batch while retiring the endpoint.
+handle_call({'$hls_marker_address', _}, _, State = #endpoint{retiring = true}) ->
+    {reply, {error, not_ready_or_stale}, State};
+%% A batch can cover only one physical target in one live incarnation.
+handle_call(
+    {'$hls_marker_address', Tag},
+    _,
+    State = #endpoint{
+        backend = Backend,
+        incarnation = Epoch,
+        limits = Limits
+    }
+) ->
+    %% Disjoint opcodes can share a target selector, so compare codecs too.
+    case Limits of
+        #{
+            addresses := #{Tag := #{target := Target, rectangle := Shape, x := X, y := Y}},
+            markers := #{Tag := Schema}
+        } ->
+            {reply, {ok, {Backend, Epoch, Target, Shape, Schema}, X, Y}, State};
+        _ ->
+            {reply, {error, unsupported_marker}, State}
+    end;
+%% A local credit refusal cannot produce a later backend observation.
+handle_call({'$hls_batch_call', Alias, Message}, From, State) when is_reference(Alias) ->
+    case issue(call, Message, From, {batch, Alias}, State) of
+        {reply, Error, _} = Rejection ->
+            receipt(Alias, Error),
+            Rejection;
+        Pending ->
+            Pending
+    end;
 %% Capacity observers retain no application work; a wakeup is not a slot reservation.
 handle_call('$hls_capacity', From, State = #endpoint{capacity_waiters = Waiters}) ->
     {noreply, State#endpoint{
@@ -132,7 +168,10 @@ handle_info(
 ) ->
     case maps:find(Ref, Pending) of
         {ok, #{from := From, token := Token} = Entry} ->
-            hls_admission:notify(From, Token),
+            case Token of
+                {batch, Alias} -> receipt(Alias, ok);
+                _ -> hls_admission:notify(From, Token)
+            end,
             {noreply, State#endpoint{pending = Pending#{Ref := Entry#{token := none}}}};
         error ->
             {noreply, State}
@@ -143,9 +182,10 @@ handle_info(
 ) ->
     case maps:take(Ref, Pending) of
         {#{from := From, token := Token, mode := Mode}, Rest} ->
-            case Mode =:= cast andalso Result =:= ok of
-                true -> hls_admission:notify(From, Token);
-                false -> ok
+            case {Token, Mode, Result} of
+                {{batch, Alias}, _, _} -> receipt(Alias, Result);
+                {_, cast, ok} -> hls_admission:notify(From, Token);
+                _ -> ok
             end,
             Next = State#endpoint{pending = Rest},
             Ready = Next#endpoint{
@@ -190,6 +230,12 @@ handle_info(
 handle_info(_Message, State) ->
     {noreply, State}.
 
+%% The caller revokes this address independently of the final reply alias.
+-spec receipt(reference(), term()) -> ok.
+receipt(Alias, Outcome) ->
+    Alias ! {batch_admission, Alias, Outcome},
+    ok.
+
 %% Count each mode independently so a full reply book cannot strand a release cast.
 -spec available(call | cast, #endpoint{}) -> boolean().
 available(_Mode, #endpoint{retiring = true}) ->
@@ -202,7 +248,7 @@ available(Mode, #endpoint{pending = Pending, limits = Limits}) ->
     hls_domain_wire:mode(),
     term(),
     gen_server:from() | none,
-    reference() | none,
+    observer(),
     #endpoint{}
 ) ->
     {reply, term(), #endpoint{}} | {noreply, #endpoint{}}.

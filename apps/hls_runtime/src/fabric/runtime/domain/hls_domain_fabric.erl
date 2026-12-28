@@ -1095,6 +1095,7 @@ create_endpoints(Incarnation, State = #backend{interface = #{actors := Bindings}
                 cast => Limit,
                 call => call_limit(Contract),
                 addresses => Addresses,
+                markers => maps:with(maps:keys(Addresses), maps:get(schemas, Binding)),
                 fences => #{Tag => A || Tag := A = #{fence := _} <- Ingress},
                 recipients => maps:get(Id, State#backend.recipients, #{})
             },
