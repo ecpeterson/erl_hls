@@ -41,9 +41,11 @@ emit(#{kind := rectangle, actors := N, width := W, height := H, targets := Targe
 
 %% Unused point/domain entries are explicitly invalid, never wildcard encodings.
 -spec target(map(), pos_integer(), pos_integer()) -> iodata().
-target(#{recipients := Recipients, domains := Domains}, N, D) ->
+target(#{selector := Selector, recipients := Recipients, domains := Domains}, N, D) ->
     [
-        "control::Target { points: [",
+        "control::Target { selector: u2:",
+        n(Selector),
+        ", points: [",
         lists:join(",", [
             case [P || P = #{index := J} <- Recipients, J =:= I] of
                 [#{x := X, y := Y}] ->

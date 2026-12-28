@@ -11,7 +11,7 @@
 -doc "One checked rectangle target with canonical receiver domains and globally indexed coordinates. Placement can leave its recipient list empty.".
 -type target() :: #{
     id := hls_logical_topology:id(),
-    selector := non_neg_integer(),
+    selector := 0..3,
     schemas := [atom()],
     domains := [
         #{
@@ -72,7 +72,17 @@
 %% Paths are project-relative and resolved in the named owner's installed support tree.
 -type dependency() :: #{owner := compiler | fabric | target, file := binary()}.
 
--doc "Plans zero or one rectangle ingress with one to four targets, each with nonempty explicit schemas and recipients. Every recipient of a target must have identical canonical encodings and ordered field names/types. Coordinates are inclusive within dimensions 1..65536. Rejects ambiguous recipients, incompatible encodings and unsupported shapes. Delivery uses the selected ordinary frame layout inside SpatialFrame, one registered command, and independent per-actor consumption. One postponed head can block later host commands; this establishes neither capacity nor progress.".
+-doc """
+Plan zero or one rectangle ingress with nonempty targets, schemas and recipients.
+Targets sharing a selector must have disjoint tags and opcodes. Raise
+`ingress_selector_exhausted` if no four-selector assignment exists. Search can
+take exponential time in the number of conflicting targets.
+
+Each target needs distinct recipients with identical canonical encodings and
+ordered field names and types. Coordinates are inclusive within dimensions
+1..65536. Delivery uses one registered command with independent consumption.
+A postponed head can block later host commands.
+""".
 -spec plan(#{
     topology := #{
         actors := [
@@ -99,15 +109,18 @@ plan(#{
     },
     modules := Modules
 }) when
-    W > 0, W =< 65536, H > 0, H =< 65536, length(Targets) > 0, length(Targets) =< 4
+    W > 0, W =< 65536, H > 0, H =< 65536, length(Targets) > 0
 ->
-    Bound = [
-        hls_diagnostic:with_context(
-            #{ingress => Id, target => maps:get(id, T, unknown)},
-            fun() -> target(T, K, Actors, Modules, W, H) end
-        )
-     || {K, T} <- lists:enumerate(0, Targets)
-    ],
+    Bound = lists:foldl(
+        fun(T, Previous) ->
+            hls_diagnostic:with_context(
+                #{ingress => Id, target => maps:get(id, T, unknown)},
+                fun() -> bind_target(T, Previous, Actors, Modules, W, H) end
+            )
+        end,
+        [],
+        Targets
+    ),
     #{input_bits := Bits} = rectangle_hardware(Layout),
     #{
         kind => rectangle,
@@ -116,7 +129,7 @@ plan(#{
         width => W,
         height => H,
         actors => length(Actors),
-        targets => Bound,
+        targets => lists:reverse(Bound),
         input_bits => Bits,
         state_bits => hls_frame_layout:frame_bits(Layout) + 1 + length(Actors),
         host_order => one_command_until_all_selected_actors_consume,
@@ -131,7 +144,7 @@ plan(#{topology := #{ingresses := Ingresses}}) ->
     hls_diagnostic:raise(
         control,
         unsupported_protocol_ingress,
-        <<"Use at most one rectangle ingress, with dimensions 1..65536 and one to four targets.">>,
+        <<"Use at most one rectangle ingress, with dimensions 1..65536 and at least one target.">>,
         #{ingresses => Ingresses}
     ).
 
@@ -188,21 +201,107 @@ host_ingresses(
         }
     ].
 
-%% Different targets may reuse recipients; a target may not deliver duplicate copies.
--spec target(
+%% The rectangle frame carries a two-bit selector.
+-define(SELECTORS, [0, 1, 2, 3]).
+
+%% A selector must disambiguate both host tag names and ordinary frame opcodes.
+-type keys() :: ordsets:ordset(atom() | byte()).
+%% Index zero is the new target. Higher indices follow the reversed plan.
+-type assignment() :: #{non_neg_integer() => 0..3}.
+
+%% Prefer a fresh selector, then the lowest compatible one. Reconsider
+%% the prefix only when no selector works with its current assignments.
+-spec selector([target()], [map()]) -> {0..3, [target()]}.
+selector(Previous, Domains) ->
+    Keys = dispatch_keys(Domains),
+    Bound = [{S, dispatch_keys(Ds)} || #{selector := S, domains := Ds} <- Previous],
+    Used = [S || {S, _} <- Bound],
+    Blocked = [S || {S, Other} <- Bound, not ordsets:is_disjoint(Keys, Other)],
+    case {?SELECTORS -- Used, ?SELECTORS -- Blocked} of
+        {[Fresh | _], _} -> {Fresh, Previous};
+        {[], [Shared | _]} -> {Shared, Previous};
+        {[], []} -> reassign(Keys, [Other || {_, Other} <- Bound], Previous)
+    end.
+
+%% The old prefix fits by construction. Start the search at the new target
+%% and restore the original binding order before projecting onto actors.
+-spec reassign(keys(), [keys()], [target()]) -> {0..3, [target()]}.
+reassign(Keys, Others, Previous) ->
+    Vertices = lists:enumerate(0, [Keys | Others]),
+    Graph = [
+        {I, [J || {J, B} <- Vertices, I =/= J, not ordsets:is_disjoint(A, B)]}
+     || {I, A} <- Vertices
+    ],
+    case color(Graph, #{}, 0) of
+        #{0 := New} = Colors ->
+            {New, [T#{selector := maps:get(I, Colors)} || {I, T} <- lists:enumerate(Previous)]};
+        none ->
+            hls_diagnostic:raise(
+                control,
+                ingress_selector_exhausted,
+                <<"Rectangle targets cannot share four selectors with disjoint tags and opcodes.">>,
+                #{keys => Keys}
+            )
+    end.
+
+%% Each edge forbids a selector shared by its endpoints.
+-type conflicts() :: [{non_neg_integer(), [non_neg_integer()]}].
+
+%% Visit the most constrained remaining target. Ties favor the newest
+%% target, so unrelated parts of the prefix can wait until the end.
+-spec color(conflicts(), assignment(), 0..4) -> assignment() | none.
+color([], Colors, _) ->
+    Colors;
+color(Graph, Colors, Next) ->
+    {_, Index, Choices} = lists:min([
+        begin
+            Used = [S || J <- Neighbors, {ok, S} <- [maps:find(J, Colors)]],
+            Free = ?SELECTORS -- Used,
+            {length(Free), I, Free}
+        end
+     || {I, Neighbors} <- Graph
+    ]),
+    try_colors(Choices, Index, lists:keydelete(Index, 1, Graph), Colors, Next).
+
+%% Unused colors are interchangeable. Try one representative and every
+%% compatible used color before declaring the assignment impossible.
+-spec try_colors([0..3], non_neg_integer(), conflicts(), assignment(), 0..4) -> assignment() | none.
+try_colors([S | Rest], Index, Graph, Colors, Next) when S =< Next ->
+    case color(Graph, Colors#{Index => S}, max(Next, S + 1)) of
+        none -> try_colors(Rest, Index, Graph, Colors, Next);
+        Result -> Result
+    end;
+try_colors(_, _, _, _, _) ->
+    none.
+
+%% Domain values use the source header layout, before the spatial wire permutation.
+-spec dispatch_keys([map()]) -> keys().
+dispatch_keys(Domains) ->
+    Offset = hls_frame_layout:header_offset(op),
+    ordsets:from_list(
+        lists:append([
+            [Tag, (Value bsr Offset) band 16#ff]
+         || #{tag := Tag, value := Value} <- Domains
+        ])
+    ).
+
+%% Prepend the target after checking each recipient and assigning selectors.
+-spec bind_target(
     #{
         id := hls_logical_topology:id(),
         schemas := [atom()],
         recipients := [#{actor := hls_logical_topology:id(), at := [non_neg_integer()]}],
         atom() => term()
     },
-    non_neg_integer(),
+    [target()],
     [#{id := hls_logical_topology:id(), module := module(), atom() => term()}],
     #{module() => hls_local_actor:source() | hls_local_actor:artifact()},
     pos_integer(),
     pos_integer()
-) -> target().
-target(#{id := Id, schemas := Schemas, recipients := Recipients}, Selector, Actors, Modules, W, H) ->
+) -> [target()].
+bind_target(
+    #{id := Id, schemas := Schemas, recipients := Recipients}, Previous, Actors, Modules, W, H
+) ->
     case Recipients of
         [] ->
             hls_diagnostic:raise(
@@ -255,13 +354,17 @@ target(#{id := Id, schemas := Schemas, recipients := Recipients}, Selector, Acto
     end,
     case lists:usort([Fs || #{schemas := Fs} <- Points]) of
         [Domains] ->
-            #{
-                id => Id,
-                selector => Selector,
-                schemas => Schemas,
-                domains => Domains,
-                recipients => [maps:remove(schemas, P) || P <- Points]
-            };
+            {Selector, Bound} = selector(Previous, Domains),
+            [
+                #{
+                    id => Id,
+                    selector => Selector,
+                    schemas => Schemas,
+                    domains => Domains,
+                    recipients => [maps:remove(schemas, P) || P <- Points]
+                }
+                | Bound
+            ];
         _ ->
             hls_diagnostic:raise(
                 control,
@@ -270,7 +373,7 @@ target(#{id := Id, schemas := Schemas, recipients := Recipients}, Selector, Acto
                 #{target => Id, schemas => Schemas, recipients => Recipients}
             )
     end;
-target(Target, _, _, _, _, _) ->
+bind_target(Target, _, _, _, _, _) ->
     hls_diagnostic:raise(
         control,
         invalid_ingress_target,

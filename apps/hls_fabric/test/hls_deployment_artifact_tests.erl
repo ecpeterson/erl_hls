@@ -129,6 +129,26 @@ ephemeral_term_rejection_test() ->
     ),
     ok.
 
+%% A shared selector must survive deployment without merging distinct target
+%% bindings. Re-check tag and opcode collisions even across disjoint sites.
+-spec shared_selector_test() -> ok.
+shared_selector_test() ->
+    Candidate = #{partition := Partition = #{ingresses := [Ingress]}} = partition_candidate(),
+    #{targets := [Target], bindings := [Binding]} = Ingress,
+    Build = fun(Tag, Op) ->
+        Schema = #{name => Tag, selector => Op, width => 8,
+            codec => hls_record_codec:bind(Tag, [{value, hls_nums:u8()}])},
+        Extra = Target#{id := next, schemas := [Tag]},
+        Recipient = Binding#{index := 1, point := [1, 0], targets := [next], schemas := #{Tag => Schema}},
+        Shared = Ingress#{targets := [Target, Extra], bindings := [Binding, Recipient]},
+        hls_deployment_artifact:new(partition_application,
+            Candidate#{partition := Partition#{ingresses := [Shared]}})
+    end,
+    Artifact = Build(wake, 4),
+    ?assertEqual({ok, Artifact}, hls_deployment_artifact:decode(hls_deployment_artifact:encode(Artifact))),
+    ?assertError({deployment_artifact, _}, Build(wake, 3)),
+    ?assertError({deployment_artifact, _}, Build(sample, 4)).
+
 %% Runtime rectangle selectors require exact two-axis geometry and singleton IDs.
 -spec partition_structure_rejection_test() -> ok.
 partition_structure_rejection_test() ->

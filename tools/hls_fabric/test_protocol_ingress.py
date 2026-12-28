@@ -85,7 +85,7 @@ def properties(xls: Path, fixture: Path, stage: Path) -> None:
     results.append(prove(args,stage,cut_ir,'host_cut','registered',True))
     results.append(geometry_property(args,converter,stage))
     (stage/'properties.json').write_text(json.dumps({'results':results,
-        'domain':'All finite state/input bit patterns of the three-recipient ingress and generated three-actor fixture, and every 194-bit command for its two-target geometry.',
+        'domain':'All finite state/input bit patterns of the three-recipient ingress and generated three-actor fixture, and every 194-bit command for its five-target geometry.',
         'properties':'Full commands only retire consumed recipients; malformed/reset semantics; live host input cannot reach current outputs or next actor/transport state.',
         'trust':['DSLX/XLS','Yosys/ABC/SAT'],
         'limits':'Combinational properties, not an arbitrary-program sequential refinement or network progress proof.'},indent=2)+'\n')
@@ -100,12 +100,16 @@ def geometry_property(args: SimpleNamespace, converter: list[str | Path], stage:
         'let d = ingress::decode(packet);\n'
         'let x0 = packet[178+:u16]; let y0 = packet[162+:u16]; '
         'let x1 = packet[146+:u16]; let y1 = packet[130+:u16]; let target = packet[128+:u2];\n'
-        'let valid = x0 <= x1 && x1 < u16:3 && y0 <= y1 && y1 < u16:2 && target < u2:2 && '
-        'packet[96+:u32] == u32:0x01000004 && packet[32+:bits[64]] == bits[64]:0;\n'
-        'let recipients = u1:0 ++ ((target == u2:0 && x1 == u16:2 && y1 == u16:1) as u1) ++ '
-        '((x0 == u16:0 && y0 == u16:0) as u1);\n'
+        'let work = packet[96+:u32] == u32:0x01000004 && target != u2:3;\n'
+        'let wake = packet[96+:u32] == u32:0x01000006 && target != u2:3;\n'
+        'let valid = x0 <= x1 && x1 < u16:3 && y0 <= y1 && y1 < u16:2 && '
+        '(work || wake) && packet[32+:bits[64]] == bits[64]:0;\n'
+        'let a = target == u2:0 || (work && target == u2:1) || (wake && target == u2:2);\n'
+        'let b = target == u2:0 || (work && target == u2:2) || (wake && target == u2:1);\n'
+        'let recipients = u1:0 ++ ((b && x1 == u16:2 && y1 == u16:1) as u1) ++ '
+        '((a && x0 == u16:0 && y0 == u16:0) as u1);\n'
         'd.canonical == valid && (!valid || (d.selected == recipients && '
-        'd.frame == (bits[64]:0 ++ packet[0+:u32] ++ u32:0x04000001))) }\n')
+        'd.frame == (bits[64]:0 ++ packet[0+:u32] ++ packet[96+:u8] ++ u24:1))) }\n')
     run([*converter,geometry],stage,'geometry-convert',geometry_ir)
     return prove(args,stage,geometry_ir,'host_geometry','canonical',True)
 

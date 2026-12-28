@@ -59,6 +59,14 @@ validation_test() ->
     Reject([{pair, status, installed, refused}, {pair, status, installed, refused}], Plan),
     Reject([{pair, status, installed, refused}, {single, release, installed, refused}], Plan),
     Reject({unknown, status, installed, refused}, Plan),
+    %% A release-only target may share a selector and actors with the status
+    %% target. Its name cannot authorize collection of the other's replies.
+    #{targets := Targets} = Ingress,
+    [PairTarget] = [T || T = #{id := pair} <- Targets],
+    Alias = PairTarget#{id := owner, schemas := [release]},
+    Shared = Ingress#{targets := [Alias, PairTarget#{schemas := [status]} | Targets -- [PairTarget]]},
+    ?assertError({hls_diagnostic, #{code := invalid_rectangle_fence}},
+        hls_domain_fence:enable(#{rectangle_fence => {owner, status, installed, refused}}, Shared, Plan)),
     Reject({pair, release, installed, refused}, Plan),
     Reject({pair, status, refused, installed}, Plan),
     Reject({pair, status, installed, refused},
