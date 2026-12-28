@@ -54,8 +54,8 @@ binding_test() ->
     #{topology := Topology} = Bundle,
     ?assertEqual(none, hls_protocol_control:plan(Bundle#{topology := Topology#{ingresses := []}})).
 
-%% Distinct selectors stay stable. Later targets may share only when both
-%% the host name and ordinary operation number unambiguously identify them.
+%% Preserve successful assignments. Either a host tag collision or a wire
+%% opcode collision alone is enough to rule out sharing a selector.
 -spec selector_sharing_test() -> ok.
 selector_sharing_test() ->
     Common = artifact([work, wake], u32),
@@ -79,6 +79,51 @@ selector_sharing_test() ->
         ?assertError({hls_diagnostic, #{stage := control, code := ingress_selector_exhausted,
             context := #{target := e}}}, Check(Reversed, Tag))
     end, [wake, work]).
+
+%% Try all 243 orders. Single-command targets can pair up across commands,
+%% so a plan fits exactly when neither command occurs more than four times.
+-spec selector_order_test() -> ok.
+selector_order_test() ->
+    Source = artifact([work, wake], u32),
+    Options = [[work], [wake], [work, wake]],
+    [begin
+        Groups = [A, B, C, D, E],
+        Fits = lists:all(fun(Tag) ->
+            length([G || G <- Groups, lists:member(Tag, G)]) =< 4
+        end, [work, wake]),
+        case Fits of
+            true -> check_selectors(Source, Groups);
+            false -> ?assertError({hls_diagnostic, #{code := ingress_selector_exhausted}},
+                                  check_selectors(Source, Groups))
+        end
+    end || A <- Options, B <- Options, C <- Options, D <- Options, E <- Options],
+    ok.
+
+%% The seventh target forces backtracking within the revised plan.
+%% In the negative case all five targets conflict pairwise, even though
+%% no single command occurs five times.
+-spec selector_overlap_test() -> ok.
+selector_overlap_test() ->
+    Source = artifact([a, b, c, d, e], u32),
+    check_selectors(Source, [[c,d], [d,e], [b,c], [a,b,d], [a,e], [b,d], [a,c]]),
+    ?assertError({hls_diagnostic, #{code := ingress_selector_exhausted}},
+                 check_selectors(Source, [[a,b], [a,b], [b,c], [b,c], [a,c]])).
+
+%% Each actor has the same codec and a distinct target. Inspect the public
+%% bindings so reordering a target or aliasing a command fails the test.
+-spec check_selectors(hls_local_actor:artifact(), [[atom()]]) -> ok.
+check_selectors(Source, Groups) ->
+    Ids = lists:seq(1, length(Groups)),
+    Actors = [#{id => Id, module => cell, index => I} || {I, Id} <- lists:enumerate(0, Ids)],
+    Targets = [#{id => Id, schemas => Tags, recipients => [#{actor => Id, at => [0, 0]}]}
+               || {Id, Tags} <- lists:zip(Ids, Groups)],
+    Plan = hls_protocol_control:plan(#{frame_layout => hls_frame_layout:default(),
+        modules => #{cell => Source}, topology => #{actors => Actors,
+        ingresses => [#{id => host, kind => rectangle, shape => [1, 1], targets => Targets}]}}),
+    [#{targets := Bound}] = hls_protocol_control:host_ingresses(Plan, Actors),
+    ?assertEqual(lists:zip(Ids, Groups), [{Id, Tags} || #{id := Id, schemas := Tags} <- Bound]),
+    Pairs = [{S, Tag} || #{selector := S, schemas := Tags} <- Bound, Tag <- Tags, S >= 0, S < 4],
+    ?assertEqual(length(lists:append(Groups)), length(lists:usort(Pairs))).
 
 %% Valid destination schemas must agree on operation numbers and exact scalar types.
 -spec mismatched_codec_test() -> ok.
