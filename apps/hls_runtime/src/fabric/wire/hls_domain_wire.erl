@@ -9,7 +9,7 @@ owns the matching framing, incarnation admission and output sequence frontier.
 %% Trusted emitted interface and ordinary record conversion.
 -export([load/1, check/1, credit/1, request/7, message/3]).
 %% Management and application envelope conversion.
--export([management/4, observation/2, application/2, publication/3, supervision/2]).
+-export([management/4, observation/2, application/2, publication/3, supervision/2, status_notices/1]).
 -export_type([
     actor/0, interface/0, response/0, bounds/0, completion/0, mode/0, publication/0, retirement/0
 ]).
@@ -274,13 +274,23 @@ message(#{schemas := Schemas}, Header, Payload) ->
     Payload = hls_codec:align(hls_record_codec:pack(Codec, Message), 32),
     {Tag, Slot, Message}.
 
--doc "Encodes inspect or a shared lifecycle command with an independent management correlation identity.".
+-doc "True when the generated management stream can signal a lifecycle change in this session.".
+-spec status_notices(control_interface()) -> boolean().
+status_notices(#{transport := #{status_notices := true}}) -> true;
+status_notices(_) -> false.
+
+-doc "Encodes inspect or a lifecycle command with a fresh correlation identity. Inspect also subscribes to change notices on supporting streams.".
 -spec management(
     hls_nums:u64(), hls_nums:u32(), none | hls_domain_lifecycle:input(), control_interface()
 ) ->
-    {0 | 1, binary()}.
-management(Session, Sequence, none, _Interface) when Session > 0, Session < (1 bsl 64) ->
-    {0, <<Session:64/little, Sequence:32/little>>};
+    {0 | 1 | 4, binary()}.
+management(Session, Sequence, none, Interface) when Session > 0, Session < (1 bsl 64) ->
+    Tag =
+        case status_notices(Interface) of
+            true -> 4;
+            false -> 0
+        end,
+    {Tag, <<Session:64/little, Sequence:32/little>>};
 management(
     Session,
     Sequence,

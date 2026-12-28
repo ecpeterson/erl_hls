@@ -52,6 +52,7 @@
         outputs := [{string(), pos_integer()}],
         state_bit_budget := pos_integer(),
         packet_words := pos_integer(),
+        status_notices := true,
         supervision := host | local,
         session := #{
             bits := 64,
@@ -277,7 +278,7 @@ emit_mode(
             <<"@@", (string:uppercase(atom_to_binary(K)))/binary, "_BITS@@">>,
             integer_to_binary(hls_type:width(maps:get(K, Codecs)))
         }
-     || K <- [operation, status, action, fault]
+     || K <- [operation, status, action, fault, phase]
     ],
     Text = xls_template:render(
         Template,
@@ -344,6 +345,7 @@ emit_mode(
                 false -> host
             end,
         packet_words => PacketWords,
+        status_notices => true,
         session => #{
             bits => 64,
             establishment => out_of_band,

@@ -1,6 +1,7 @@
 -module(hls_recovery_stream_live).
 -moduledoc "Deployment-only harness for the same recovery application on ERTS and two generated framed-domain cores. The C++ peer transports words; lifecycle, application correlation and output frontiers are synthesized.".
 -include("hls_recovery_profile.hrl").
+-include_lib("hls_runtime/include/hls_domain_lifecycle.hrl").
 
 %% External-tool entry points and explicit transport scheduling controls.
 -export([native/1, run/2, delivery/4, session/2, backend/4]).
@@ -63,6 +64,7 @@ delayed_retirement(Stage, Owner, Backend, Device) ->
         %% Four actual stream responses: cast admission, effect, call admission and typed reply.
         %% The independent management lane observes their production while their bytes remain held.
         Produced = wait_observation(fun() ->
+            {ok, _} = hls_domain_fabric:status(Backend),
             Info = #{received := R, frontier := F} = hls_domain_fabric:info(Backend),
             case R =:= Received andalso F >= Received + 4 of true -> {ok, Info}; false -> wait end
         end),
@@ -70,8 +72,10 @@ delayed_retirement(Stage, Owner, Backend, Device) ->
         [_] = maps:get(effects, hls_recovery_device_model:snapshot(Device)),
         no_caller_result(Reference, Monitor, Watcher),
         gen_server:cast(Actor, #controller_failure{reason = 1}),
-        _ = wait_observation(fun() -> case hls_domain:status(Owner, b) of
-            {ok, Snapshot = #{phase := failed}} -> {ok, Snapshot}; _ -> wait end end),
+        %% Leave the wire idle. Inspect only the local observer until the
+        %% stream reports the new phase independently of application delivery.
+        _ = wait_observation(fun() -> case hls_domain_fabric:info(Backend) of
+            Info = #{state := #domain_state{phase = failed}} -> {ok, Info}; _ -> wait end end),
         #{received := Received, frontier := FaultFrontier} = hls_domain_fabric:info(Backend),
         true = FaultFrontier >= Received + 5,
         true = is_process_alive(Actor),

@@ -5,7 +5,7 @@ independent existing brokers and a matching emitted interface. hls_domain owners
 use the same lifecycle calls as hls_domain_erts; hls_node can publish the returned
 incarnation-specific actor endpoints as external Erlang PIDs.
 
-Application traffic is typed by retained codecs. Management polls stay separate
+Application traffic is typed by retained codecs. Management traffic stays separate
 from application backpressure. Orderly shutdown and actor failure wait for every output
 promised by the hardware frontier; transport loss instead retires endpoints with
 noconnection. No application operation is replayed. Owner loss preserves actors
@@ -52,6 +52,8 @@ Host lifecycle commands are rejected for these children.
 An external output uses a fixed PID or `deferred`. Bind all deferred outputs on each new
 endpoint with hls_statem:connect/2 before enabling effects. An unbound effect fails delivery.
 pending_limit bounds unacknowledged casts per actor. Declared call slots are independent.
+poll_ms sets the idle heartbeat period (1000 ms with change notices, 10 ms otherwise).
+Loss of a heartbeat response on a subscribed stream closes the connection.
 Timeouts mean uncertainty. Locally supervised children require owner_loss => preserve.
 """.
 -type options() :: #{
@@ -152,7 +154,8 @@ Timeouts mean uncertainty. Locally supervised children require owner_loss => pre
     rejected = 0 :: non_neg_integer(),
     limit = 8 :: pos_integer(),
     send_limit = 16 :: pos_integer(),
-    poll_ms = 10 :: pos_integer(),
+    notices = false :: boolean(),
+    poll_ms :: pos_integer(),
     management_ms = 1000 :: pos_integer(),
     delivery_ms = 1000 :: pos_integer()
 }).
@@ -274,7 +277,15 @@ init({
     SendLimit =
         lists:sum([Limit + call_limit(Contract) || #{contract := Contract} <- maps:values(Actors)]) +
             16,
-    Poll = positive(poll_ms, Options, 10),
+    Notices = hls_domain_wire:status_notices(Interface),
+    Poll = positive(
+        poll_ms,
+        Options,
+        case Notices of
+            true -> 1000;
+            false -> 10
+        end
+    ),
     ManagementMs = positive(management_timeout_ms, Options, 1000),
     DeliveryMs = positive(delivery_timeout_ms, Options, 1000),
     Recipients = maps:fold(
@@ -310,6 +321,7 @@ init({
         recipients = Recipients,
         limit = Limit,
         send_limit = SendLimit,
+        notices = Notices,
         poll_ms = Poll,
         management_ms = ManagementMs,
         delivery_ms = DeliveryMs
@@ -423,15 +435,10 @@ handle_cast(_Message, State) ->
 
 -doc "Observes ownership, endpoint and broker lifetimes while keeping management independent of data backpressure.".
 -spec handle_info(term(), #backend{}) -> {noreply, #backend{}} | {stop, term(), #backend{}}.
-%% At most one idle status poll is outstanding; time does not accumulate a poll history.
-handle_info(poll, State = #backend{poll_ms = Poll, exchange = Exchange, queue = Queue}) ->
+%% The timer also recovers a lost notice. It cannot build a backlog of polls.
+handle_info(poll, State = #backend{poll_ms = Poll}) ->
     erlang:send_after(Poll, self(), poll),
-    Next =
-        case Exchange =:= none andalso queue:is_empty(Queue) of
-            true -> queue_management(status, none, none, State);
-            false -> State
-        end,
-    {noreply, Next};
+    {noreply, refresh(State)};
 %% Owner authority is revocable independently of actor lifetime or outstanding work.
 handle_info(
     {'DOWN', Ref, process, _Owner, _Reason},
@@ -466,6 +473,14 @@ handle_info(
             %% A disposable host proxy is not evidence that its remote actor failed.
             {stop, {endpoint_down, Reason}, Next}
     end;
+%% Silence on the independent heartbeat leaves the actor state unknown.
+handle_info(
+    {management_timeout, Sequence},
+    State = #backend{
+        notices = true, exchange = #{sequence := Sequence, from := none, kind := status}
+    }
+) ->
+    {stop, management_timeout, State};
 %% A timeout does not cancel transmitted work or cause retransmission as a new command.
 handle_info(
     {management_timeout, Sequence},
@@ -514,6 +529,17 @@ positive(Name, Options, Default) ->
     Value = maps:get(Name, Options, Default),
     true = is_integer(Value) andalso Value > 0,
     Value.
+
+%% Every management exchange returns a full snapshot. A response following
+%% a notice on the same ordered lane already covers the indicated change.
+-spec refresh(#backend{}) -> #backend{}.
+refresh(State = #backend{exchange = none, queue = Queue}) ->
+    case queue:is_empty(Queue) of
+        true -> queue_management(status, none, none, State);
+        false -> State
+    end;
+refresh(State) ->
+    State.
 
 %% Queue overflow is a pre-transmission rejection, not a backend crash or hidden retry.
 -spec enqueue(
@@ -660,6 +686,14 @@ frame(_Route, _Tag, <<Session:64/little, _/binary>>, State = #backend{session = 
     Session =/= Current
 ->
     ignored(State);
+%% A notice asks for evidence. Only the correlated snapshot can change readiness.
+frame(
+    Route,
+    4,
+    <<Session:64/little>>,
+    State = #backend{management_route = Route, session = Session, notices = true}
+) ->
+    refresh(State);
 frame(
     Route,
     1,

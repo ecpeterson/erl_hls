@@ -230,6 +230,10 @@ The native reference uses ordinary OTP supervision over actual source domains. G
 
 Attach `hls_domain_fabric` to two deployment-owned `hls_fabric` brokers and that interface, with external output recipients keyed by `{ActorId, Port}`. Configure the domain owner with `module => hls_domain_fabric`; its policies, incarnation counter, supervisor child and `hls_node` service declaration are otherwise the same as for `hls_domain_erts`. The generated interface fixes the routes; incompatible host overrides reject before route acquisition. The backend does not close brokers owned by its deployment.
 
+On a stream advertising `transport.status_notices`, inspection also subscribes to lifecycle changes for this transport session. Management opcode 4 accepts the same session and sequence as inspection (opcode 0) and returns the same correlated snapshot. A phase change, incarnation change or watched departure can then produce an unsolicited opcode 4 carrying only the session. This four-word notice prompts a fresh inspection. A complete command takes priority, and its snapshot covers changes through capture. The stream coalesces further changes until that snapshot and rearms on capture. Transport reset removes the subscription.
+
+`poll_ms` controls the idle heartbeat. Its default is 1000 ms on these streams and 10 ms on older ones. A missing background inspection reply after `management_timeout_ms` on a subscribed stream closes the backend with connection uncertainty. Never use a notice or silence as evidence of retirement. Explicit status calls always request a fresh snapshot.
+
 A recipient PID is fixed for the deployment. To choose a new observer for each endpoint, configure its external output as `deferred`. After resolving the endpoint, bind all its deferred ports in a single call.
 
 ```erlang

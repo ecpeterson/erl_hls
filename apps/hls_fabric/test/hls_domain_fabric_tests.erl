@@ -2,6 +2,97 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("hls_runtime/include/hls_domain_lifecycle.hrl").
 
+%% Without polling, a stalled application lane must still deliver every
+%% accepted output before publishing the failed actor's cause.
+-spec status_notice_test() -> ok.
+status_notice_test() ->
+    Interface = (interface())#{transport => #{status_notices => true}},
+    with_transport(Interface, #{}, fun(Backend, Management, _Application) ->
+        {ok, _} = hls_domain_fabric:attach(Backend, self()),
+        Start = gen_server:send_request(Backend, status),
+        {Route, <<41:64/little,1:32/little>>} = sent(Management, 4),
+        deliver(Backend, Route, 1, snapshot(1, ready, 1, 0)),
+        {reply, {ok, #{actors := #{worker := Endpoint}}}} = gen_server:receive_response(Start, 1000),
+        Monitor = monitor(process, Endpoint),
+        deliver(Backend, Route, 4, <<40:64/little>>),
+        ?assertMatch(#{ignored := 1}, hls_domain_fabric:info(Backend)),
+        receive {wire,Management,_,_,_} -> error(unsolicited_poll) after 30 -> ok end,
+        deliver(Backend, Route, 4, <<41:64/little>>),
+        {Route, <<41:64/little,2:32/little>>} = sent(Management, 4),
+        deliver(Backend, Route, 4, <<41:64/little>>),
+        ?assertMatch(#{management_queued := 0, state := #domain_state{phase = ready}},
+            hls_domain_fabric:info(Backend)),
+        deliver(Backend, Route, 1, snapshot(2, failed, 1, 1)),
+        ?assertMatch(#{actors := #{worker := Endpoint}, frontier := 1, received := 0},
+            hls_domain_fabric:info(Backend)),
+        deliver(Backend, {0,1}, 4, response(1, 1, 0, 16#02000001, <<7:3,0:29>>)),
+        receive
+            {'$gen_cast',{answer,7}} -> ok;
+            {'DOWN',Monitor,process,Endpoint,_} -> error(retired_before_effect)
+        after 1000 -> error(effect_missing) end,
+        receive {'DOWN',Monitor,process,Endpoint,{hls_actor_failure,3,#{source_code := 17}}} -> ok
+        after 1000 -> error(retirement_missing) end,
+        receive {wire,Management,_,_,_} -> error(duplicate_poll) after 20 -> ok end
+    end).
+
+%% The next solicited snapshot covers an earlier notice on the ordered lane.
+-spec explicit_refresh_test() -> ok.
+explicit_refresh_test() ->
+    Interface = (interface())#{transport => #{status_notices => true}},
+    with_transport(Interface, #{}, fun(Backend, Management, _Application) ->
+        {ok, _} = hls_domain_fabric:attach(Backend, self()),
+        Read = gen_server:send_request(Backend, status),
+        {Route, <<41:64/little,1:32/little>>} = sent(Management, 4),
+        deliver(Backend, Route, 4, <<41:64/little>>),
+        deliver(Backend, Route, 1, snapshot(1, ready, 1, 0)),
+        {reply, {ok, #{actors := #{worker := Pid}}}} = gen_server:receive_response(Read, 1000),
+        receive {wire,Management,_,_,_} -> error(redundant_poll) after 20 -> ok end,
+        deliver(Backend, Route, 4, <<41:64/little>>),
+        {Route, <<41:64/little,2:32/little>>} = sent(Management, 4),
+        deliver(Backend, Route, 1, snapshot(2, ready, 1, 0)),
+        ?assertMatch(#{actors := #{worker := Pid}}, hls_domain_fabric:info(Backend))
+    end).
+
+%% A child can fail and restart between observations. The hint carries
+%% neither the departed epoch nor authority to publish its replacement.
+-spec supervised_notice_test() -> ok.
+supervised_notice_test() ->
+    Interface = (interface())#{supervision => local, transport => #{status_notices => true}},
+    with_transport(Interface, #{}, fun(Backend, Management, _Application) ->
+        {ok, Authority} = hls_domain_fabric:attach(Backend, self()),
+        Start = gen_server:send_request(Backend, status),
+        {Route, <<41:64/little,1:32/little>>} = sent(Management, 4),
+        deliver(Backend, Route, 1, supervised_snapshot(1, ok, 1, 0, 0, none)),
+        {reply, {error, publication_pending}} = gen_server:receive_response(Start, 1000),
+        {Route, <<41:64/little,2:32/little,1:64/little>>} = sent(Management, 2),
+        deliver(Backend, Route, 1, supervised_snapshot(2, accepted, 1, 0, 1, none)),
+        Old = endpoint(Backend, Authority, 1, 100),
+        Monitor = monitor(process, Old),
+        deliver(Backend, Route, 4, <<41:64/little>>),
+        {Route, <<41:64/little,3:32/little>>} = sent(Management, 4),
+        Receipt = #{incarnation=>1,phase=>failed,fault=>actor_failure,source=>17,actor=>3,frontier=>0},
+        deliver(Backend, Route, 1, supervised_snapshot(3, ok, 2, 0, 1, Receipt)),
+        receive {'DOWN',Monitor,process,Old,{hls_actor_failure,3,_}} -> ok
+        after 1000 -> error(missing_retirement) end,
+        {Route, <<41:64/little,4:32/little,1:64/little>>} = sent(Management, 3),
+        deliver(Backend, Route, 1, supervised_snapshot(4, accepted, 2, 0, 0, none)),
+        {Route, <<41:64/little,5:32/little,2:64/little>>} = sent(Management, 2),
+        deliver(Backend, Route, 1, supervised_snapshot(5, accepted, 2, 0, 2, none)),
+        ?assertNotEqual(Old, endpoint(Backend, Authority, 2, 100))
+    end).
+
+%% A dead management path cannot certify a healthy domain by silence.
+-spec heartbeat_loss_test() -> ok.
+heartbeat_loss_test() ->
+    Interface = (interface())#{transport => #{status_notices => true}},
+    with_transport(Interface, #{poll_ms => 50, management_timeout_ms => 100},
+        fun(Backend, Management, _Application) ->
+            Monitor = monitor(process, Backend),
+            {_, <<41:64/little,1:32/little>>} = sent(Management, 4),
+            receive {'DOWN',Monitor,process,Backend,management_timeout} -> ok
+            after 1000 -> error(undetected_silence) end
+        end).
+
 %% A ready successor cannot bypass old accepted replies/effects or old endpoint death.
 -spec frontier_drains_before_successor_test() -> ok.
 frontier_drains_before_successor_test() ->

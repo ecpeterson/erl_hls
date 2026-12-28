@@ -187,7 +187,7 @@ fn malformed_management_closes_transport() {
 #[test]
 fn transport_storage_budget() {
   let actual = bit_count<stream::State>() - bit_count<domain::State>();
-  let exact = u32:4 * PACKET_BITS + u32:718 + u32:353 + STATUS_BITS + ACTION_BITS + u32:34 * CALL_SLOTS;
+  let exact = u32:4 * PACKET_BITS + u32:723 + u32:353 + STATUS_BITS + ACTION_BITS + u32:34 * CALL_SLOTS;
   assert_eq(actual, exact);
   assert_eq(actual <= STATE_BUDGET, true);
 }
@@ -432,6 +432,74 @@ fn settle_management(initial: stream::State) -> stream::State {
   for (_, state): (u32, stream::State) in u32:0..u32:64 {
     stream::tick(state, stream::Inputs { management_output_ready:true, ..zero!<stream::Inputs>() }).state
   }(initial)
+}
+
+// Subscribe with a real management packet, block its response and fail the
+// actuator. The hint must follow the snapshot even while admission is stalled.
+#[test]
+fn status_notices() {
+  let io = zero!<stream::Inputs>();
+  let accept = stream::Inputs { management_output_ready:true, ..io };
+  let bound = stream::tick(zero!<stream::State>(), stream::Inputs {
+    transport_reset:true, transport_session:u64:1, ..io }).state;
+  let ready = settle_management(management_packet<u32:13>(bound,
+    lifecycle_packet(domain_codes::OPERATION_ACTIVATE as u32,u64:0,u64:1,u64:1)));
+  let request = framing::Packet<PACKET_BITS> {
+    route:u32:0, header:framing::header(u32:0,u8:4,u8:3),
+    payload:(u64:1 as bits[PACKET_BITS]) | (u32:2 as bits[PACKET_BITS] << u32:64)
+  };
+  let armed = stream::tick(stream::tick(management_packet<u32:5>(ready,request),io).state,io).state;
+  assert_eq(armed.management_tx_valid, true);
+  assert_eq(armed.management_tx.header, framing::header(u32:0,u8:1,u8:18));
+  let packet = framing::Packet<PACKET_BITS> {
+    route:u32:1, header:framing::header(u32:0,u8:2,u8:10),
+    payload:(u64:1 as bits[PACKET_BITS]) | (u64:1 as bits[PACKET_BITS] << u32:64) |
+      (u32:42 as bits[PACKET_BITS] << u32:160) | (u32:255 as bits[PACKET_BITS] << u32:224) |
+      (framing::header(u32:0,u8:@@FAILURE_TAG@@,u8:1) as bits[PACKET_BITS] << u32:256)
+  };
+  let offered = stream::State { application_rx: framing::Receive<PACKET_BITS> {
+    full:true, packet, ..zero!<framing::Receive<PACKET_BITS>>() }, ..armed };
+  let failed = for (_, s): (u32, stream::State) in u32:0..u32:32 {
+    let next = stream::tick(s,io).state;
+    assert_eq(next.management_tx, armed.management_tx);
+    next
+  }(offered);
+  assert_eq(failed.core.control.data.lifecycle.phase, domain_codes::PHASE_FAILED);
+  assert_eq(failed.application_tx_valid, true);
+  let hinted = for (_, s): (u32, stream::State) in u32:0..u32:20 {
+    stream::tick(s,accept).state
+  }(failed);
+  assert_eq(hinted.management_tx_valid, true);
+  assert_eq(hinted.management_tx.header, framing::header(u32:0,u8:4,u8:2));
+  assert_eq(hinted.management_tx.payload, u64:1 as bits[PACKET_BITS]);
+  let held = stream::tick(hinted,io).state;
+  assert_eq(held.management_tx, hinted.management_tx);
+  let drained = for (_, s): (u32, stream::State) in u32:0..u32:4 {
+    stream::tick(s,accept).state
+  }(held);
+  assert_eq(drained.application_tx, failed.application_tx);
+  assert_eq(drained.management_tx_valid, false);
+  let again = framing::Packet<PACKET_BITS> {
+    payload:request.payload | (u32:1 as bits[PACKET_BITS] << u32:64), ..request };
+  let refresh = stream::tick(stream::tick(management_packet<u32:5>(drained,again),io).state,io).state;
+  assert_eq(refresh.management_tx.header, armed.management_tx.header);
+  assert_eq((refresh.management_tx.payload >> u32:160) as u32, domain_codes::PHASE_FAILED as u32);
+  assert_eq((refresh.management_tx.payload >> u32:544) as u32, u32:1);
+  assert_eq(refresh.notice, armed.notice);
+  // A query queued on the last beat of the held response wins over the
+  // pending hint and returns the same snapshot, with no redundant notice.
+  let queued = stream::State { management_rx: framing::Receive<PACKET_BITS> {
+    full:true, packet:again, ..zero!<framing::Receive<PACKET_BITS>>() },
+    management_position:u32:19, ..failed };
+  let accepted = stream::tick(queued,accept).state;
+  assert_eq(accepted.management_pending, true);
+  assert_eq(accepted.management_tx_valid, false);
+  let answer = stream::tick(accepted,io).state;
+  assert_eq(answer.management_tx, refresh.management_tx);
+  assert_eq(answer.notice, armed.notice);
+  let reset = stream::tick(hinted, stream::Inputs { transport_reset:true, transport_session:u64:2, ..io });
+  assert_eq(reset.state.management_tx_valid, false);
+  assert_eq(reset.state.notice, bound.notice);
 }
 
 // A complete RX packet uses the actual cast schema and the actuator at (0, 0).

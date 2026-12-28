@@ -79,6 +79,9 @@ provider_snapshot() ->
                 [Hash || #{file := File, sha256 := Hash} <- Inputs, File =:= Relative]),
             case Name of
                 "stream" ->
+                    Interface = hls_domain_wire:load(filename:join(Output, "domain/interface.etf")),
+                    ?assertMatch({4, <<41:64/little,9:32/little>>},
+                        hls_domain_wire:management(41, 9, none, Interface)),
                     {ok, Stream} = file:read_file(filename:join(Output, "domain/domain_stream.x")),
                     ?assertNotEqual(nomatch, binary:match(Stream, <<"transport_fault: false">>)),
                     ?assertEqual(nomatch, binary:match(Stream, <<"fabric_fault:">>));
