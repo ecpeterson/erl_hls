@@ -22,6 +22,10 @@ from types import ModuleType
 from typing import Any, TypedDict
 
 
+# Preserve the ordinary simplification passes, including cond_spec(noBdd).
+SKIP_BDD = '--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains'
+
+
 class FileIdentity(TypedDict):
     """One exact input or product, identified independently of modification time."""
     file: str
@@ -177,7 +181,7 @@ def checked_provenance(value: object) -> dict[str, str]:
     return result
 
 
-def unit_commands(unit: dict, tools: dict[str, ToolIdentity]) -> list[Command]:
+def unit_commands(unit: dict, tools: dict[str, ToolIdentity], *, skip_bdd: bool = False) -> list[Command]:
     """Keep command construction shared by preview and execution, including literal schedule flags."""
     stage = Path(unit['directory'])
     raw, optimized = str(stage / 'raw.ir'), str(stage / 'optimized.ir')
@@ -185,7 +189,7 @@ def unit_commands(unit: dict, tools: dict[str, ToolIdentity]) -> list[Command]:
         ('convert', 'ir_converter_main',
          ['--warnings_as_errors=false', '--top=' + unit['top'],
           '--dslx_path=' + ':'.join(unit['dslx_path']), '--dslx_stdlib_path=_stdlib', unit['source']], raw),
-        ('opt', 'opt_main', [raw], optimized),
+        ('opt', 'opt_main', [SKIP_BDD, raw] if skip_bdd else [raw], optimized),
         ('codegen', 'codegen_main', [*unit['codegen_flags'], '--module_name=' + unit['module'], optimized],
          unit['output']),
     ]
@@ -214,11 +218,12 @@ def build_request(source_build_sha256: str, tools: dict[str, ToolIdentity],
     }
 
 
-def plan_build(xls: Path, directory: Path) -> BuildPlan:
+def plan_build(xls: Path, directory: Path, *, skip_bdd: bool = False) -> BuildPlan:
     """Verify frozen inputs and resolve commands without writing or running tools.
 
     All relative paths in commands are interpreted inside a private snapshot.
-    Schedules are the emitter's literal flags; this driver offers no override.
+    The optional BDD exclusion applies to every optimization command.
+    The emitter's literal scheduling flags are unchanged.
     Optional metadata must be an object and is retained without interpreting it.
     """
     xls, directory = xls.resolve(), directory.resolve()
@@ -267,7 +272,7 @@ def plan_build(xls: Path, directory: Path) -> BuildPlan:
                     continue
                 if str(path.relative_to(directory)) not in bound:
                     raise ValueError('unbound DSLX input: ' + str(path.relative_to(directory)))
-        commands = unit_commands(unit, tools)
+        commands = unit_commands(unit, tools, skip_bdd=skip_bdd)
         names = [command[key] for command in commands for key in ('output', 'log')]
         names.append(str(Path(unit['directory']) / 'commands.json'))
         if len(set(names)) != len(names) or set(names) & (bound.keys() | products):
@@ -289,6 +294,9 @@ def plan_build(xls: Path, directory: Path) -> BuildPlan:
     stdlib_inputs = [{'file': name, 'sha256': digest(path)}
                      for name, path in executor().tree_files(stdlib).items()]
     request = build_request(source_build_sha256, tools, stdlib_inputs, units, rtl)
+    if skip_bdd:
+        # Omit the option on ordinary builds to preserve existing request identities.
+        request['skip_bdd'] = True
     return {'version': 2, 'directory': str(directory),
             'source_build_sha256': source_build_sha256, 'metadata': metadata,
             'provenance': provenance, 'inputs': manifest['inputs'], 'xls_tools': tools,
@@ -301,7 +309,8 @@ def revalidate_plan(plan: BuildPlan) -> None:
     roots = {str(Path(tool['path']).parent) for tool in plan['xls_tools'].values()}
     if len(roots) != 1:
         raise ValueError('source build tools do not share one root')
-    current = plan_build(Path(roots.pop()), Path(plan['directory']))
+    current = plan_build(Path(roots.pop()), Path(plan['directory']),
+                         skip_bdd=plan['request'].get('skip_bdd') is True)
     if current['request_sha256'] != plan['request_sha256'] or current['request'] != plan['request']:
         raise ValueError('source build changed before implementation reuse')
 
@@ -559,13 +568,14 @@ def materialize_implementation(release: Path, record: ImplementationRecord,
 
 
 def compile_build(xls: Path, directory: Path, *, output: Path | None = None,
-                  cache: Path | None = None, timeout: float = 300) -> Path:
+                  cache: Path | None = None, timeout: float = 300, skip_bdd: bool = False) -> Path:
     """Compile or reuse checked stages and return one complete immutable release.
 
     The default managed output is SOURCE/compiled. A failed stage leaves the last
-    release selected; retry reuses completed stages. Source inputs stay unchanged.
+    release selected; retry reuses completed stages. Changing skip_bdd selects
+    a distinct request while allowing reuse of converted IR.
     """
-    plan = plan_build(xls, directory)
+    plan = plan_build(xls, directory, skip_bdd=skip_bdd)
     source = Path(plan['directory'])
     output = managed_output(source / 'compiled' if output is None else output)
     selected_cache = Path(cache or output.parent / '.xls-cache').absolute()
@@ -684,6 +694,7 @@ def main() -> None:
     """Preview a frozen recipe or publish its complete compiled release through the common executor."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='verify and print snapshot-relative commands without executing')
+    parser.add_argument('--skip-bdd', action='store_true', help='omit BDD-based optimizer passes in every unit')
     parser.add_argument('--output', type=Path, help='managed release symlink (default: SOURCE/compiled)')
     parser.add_argument('--cache', type=Path, help='shared checked stage cache')
     parser.add_argument('--timeout', type=executor().duration, default=300, help='per-stage limit, e.g. 300 or 5m')
@@ -691,9 +702,10 @@ def main() -> None:
     parser.add_argument('directory', type=Path)
     args = parser.parse_args()
     if args.dry_run:
-        print(json.dumps(plan_build(args.xls, args.directory), indent=2))
+        print(json.dumps(plan_build(args.xls, args.directory, skip_bdd=args.skip_bdd), indent=2))
     else:
-        print(compile_build(args.xls, args.directory, output=args.output, cache=args.cache, timeout=args.timeout))
+        print(compile_build(args.xls, args.directory, output=args.output, cache=args.cache,
+                            timeout=args.timeout, skip_bdd=args.skip_bdd))
 
 
 if __name__ == '__main__':

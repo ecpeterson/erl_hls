@@ -505,11 +505,16 @@ link_payload(#{index := I, direction := incoming}) ->
 link_payload(#{source_index := S, output := #{offset := At, width := W}}) ->
     xls_dslx:slice(field(sname(S), "data"), At, W).
 
-%% Empty publications retain the planner's harmless physical placeholder.
+%% Balance the ready bits in wire order to keep DSLX parse depth logarithmic.
+%% Empty publications retain the planner's physical placeholder.
 -spec concatenate([xls_dslx:expr()], pos_integer()) -> xls_dslx:expr().
-concatenate([], Width) -> xls_dslx:literal({bits, Width}, 0);
-concatenate([One], _) -> One;
-concatenate([First | Rest], Width) -> xls_dslx:binary('++', First, concatenate(Rest, Width)).
+concatenate([], Width) ->
+    xls_dslx:literal({bits, Width}, 0);
+concatenate([One], _) ->
+    One;
+concatenate(Bits, Width) ->
+    {High, Low} = lists:split(length(Bits) div 2, Bits),
+    xls_dslx:binary('++', concatenate(High, Width), concatenate(Low, Width)).
 
 %% Local variable, input and held-state references remain distinct expression nodes.
 -spec ref(string()) -> xls_dslx:expr().

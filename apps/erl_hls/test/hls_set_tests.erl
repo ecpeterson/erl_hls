@@ -48,6 +48,43 @@ split_domain_test() ->
     Plan = split("both", "[_ | _]", "{Cell, [{cast, fixed, #report{}}]}", [fixed]),
     ?assertEqual(1, xls_statem_entry:max_effects(Plan)).
 
+%% Every singleton and pair exercises priority independently of the reversed wire order.
+%% Twenty-one ports plus the empty arm need at most five binary decisions.
+-spec wide_dispatch_test() -> ok.
+wide_dispatch_test() ->
+    Ports = [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u],
+    Domain = string:join([atom_to_list(P) || P <- lists:reverse(Ports)], " | "),
+    Forms = [parse("-module(wide_dispatch)."),
+             parse("-record(cell, {ports = [] :: hls_set:set(" ++ Domain ++ ")})."),
+             parse("-record(report, {})."),
+             parse("active(enter, _, C) -> case C#cell.ports of [] -> {C, []};"
+                   " [P | Rest] -> {C#cell{ports = Rest}, [{cast, P, #report{}}]} end.")],
+    Expanded = xls_entry_comprehensions:forms(Forms, [active]),
+    {function, _, active, 3, [Clause]} = lists:last(Expanded),
+    ?assertEqual(1, xls_statem_entry:max_effects(xls_statem_entry:analyze(Clause, [report], Ports))),
+    {function, _, active, 3, [{clause, _, _, _, Body}]} = lists:last(erl_expand_records:module(Expanded, [])),
+    Sets = [[], Ports] ++ [[P] || P <- Ports] ++ [[P,Q] || P <- Ports, Q <- Ports, P < Q],
+    lists:foreach(fun(Set) -> check_dispatch(Body, Set) end, Sets).
+
+%% Count evaluated tests and removals so an eager tail in an unselected arm is observable.
+-spec check_dispatch([erl_parse:abstract_expr()], [atom()]) -> ok.
+check_dispatch(Body, Set) ->
+    Counts = counters:new(2, []),
+    Hook = fun
+        ({hls_set, intersects}, [A,B]) -> counters:add(Counts, 1, 1), hls_set:intersects(A,B);
+        ({hls_set, difference}, [A,B]) -> counters:add(Counts, 2, 1), hls_set:difference(A,B);
+        ({M,F}, Args) -> apply(M,F,Args)
+    end,
+    Bindings = erl_eval:add_binding('C', {cell, Set}, erl_eval:new_bindings()),
+    {value, Actual, _} = erl_eval:exprs(Body, Bindings, none, {value, Hook}),
+    {Expected, Removals} = case Set of
+        [] -> {{{cell, []}, []}, 0};
+        [P | Rest] -> {{{cell, Rest}, [{cast, P, {report}}]}, 1}
+    end,
+    ?assertEqual(Expected, Actual),
+    ?assertEqual(Removals, counters:get(Counts, 2)),
+    ?assert(counters:get(Counts, 1) =< 5).
+
 %% Exercise a nested case with the nonempty arm first, through static output validation.
 -spec split(string(), string(), string(), [atom()]) -> map().
 split(Field, Pattern, Result, Outputs) ->

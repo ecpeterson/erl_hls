@@ -100,7 +100,7 @@ checked(Directory, SourceBuild) ->
     true = sha256(ProductIdentity),
     ProductIdentity = json_identity(#{<<"schema">> => 1, <<"files">> => ProductFiles}),
     ProductNames = checked_rows(Directory, ProductFiles),
-    ProductNames = expected_products(SourceUnits, RequestUnits),
+    ProductNames = expected_products(SourceUnits, RequestUnits, optimizer_flags(Request)),
     #{
         <<"schema">> := 1,
         <<"request_sha256">> := RequestIdentity,
@@ -129,14 +129,26 @@ provenance(
     true = lists:all(fun sha256/1, [Logical, Plan, Projection]),
     ok.
 
+%% The opt-in applies to all units. Ordinary requests have no optimizer options.
+-spec optimizer_flags(map()) -> [binary()].
+optimizer_flags(Request) ->
+    case maps:find(<<"skip_bdd">>, Request) of
+        error ->
+            [];
+        {ok, true} ->
+            [
+                <<"--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>
+            ]
+    end.
+
 %% Derive the complete external-product set from paired frozen source and request units.
--spec expected_products([map()], [map()]) -> [binary()].
-expected_products(SourceUnits, RequestUnits) when
+-spec expected_products([map()], [map()], [binary()]) -> [binary()].
+expected_products(SourceUnits, RequestUnits, Flags) when
     is_list(SourceUnits), SourceUnits =/= [], is_list(RequestUnits)
 ->
     true = length(SourceUnits) =:= length(RequestUnits),
     Names = lists:append([
-        unit_products(Source, Request)
+        unit_products(Source, Request, Flags)
      || {Source, Request} <- lists:zip(SourceUnits, RequestUnits)
     ]),
     true = length(Names) =< ?MAX_FILES,
@@ -145,7 +157,7 @@ expected_products(SourceUnits, RequestUnits) when
     Sorted.
 
 %% Require the exact relocatable three-command recipe derived from one frozen source unit.
--spec unit_products(map(), map()) -> [binary()].
+-spec unit_products(map(), map(), [binary()]) -> [binary()].
 unit_products(
     Source = #{
         <<"directory">> := Directory,
@@ -167,7 +179,8 @@ unit_products(
         <<"dslx_path">> := DslxPath,
         <<"codegen_flags">> := CodegenFlags,
         <<"commands">> := Commands
-    }
+    },
+    Flags
 ) when map_size(Source) =:= 9, map_size(Request) =:= 8 ->
     lists:foreach(fun relative/1, [Directory, Role, SourcePath, Product | DslxPath ++ Rtl]),
     true = nonempty(Top) andalso nonempty(Module),
@@ -191,7 +204,7 @@ unit_products(
         #{
             <<"stage">> => <<"opt">>,
             <<"tool">> => <<"opt_main">>,
-            <<"arguments">> => [Raw],
+            <<"arguments">> => Flags ++ [Raw],
             <<"output">> => Optimized
         },
         #{
@@ -242,7 +255,7 @@ checked_rtl(Directory, Expected, Actual) when is_map(Expected), is_map(Actual) -
     Sorted = lists:usort(Sorted),
     Sorted.
 
-%% Rows are canonical, unique, bounded and checked against the release bytes they name.
+%% Callers check the sorted product inventory or the source's exact RTL order.
 -spec checked_rows(file:filename_all(), [map()]) -> [binary()].
 checked_rows(Directory, Rows) ->
     true = is_list(Rows) andalso Rows =/= [] andalso length(Rows) =< ?MAX_FILES,
@@ -256,8 +269,7 @@ checked_rows(Directory, Rows) ->
         end
      || Row <- Rows
     ],
-    Names = lists:sort(Names),
-    Names = lists:usort(Names),
+    true = length(Names) =:= length(lists:usort(Names)),
     {_Used, Names} = lists:foldl(
         fun(#{<<"file">> := Name, <<"sha256">> := Expected}, {Used, Acc}) ->
             Bytes = read(filename:join(Directory, Name), ?MAX_PRODUCT_BYTES - Used),

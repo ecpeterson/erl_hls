@@ -20,6 +20,26 @@ pre_edge_dependencies_test() ->
     ?assert(lists:member("source_0", Targets)),
     ?assert(lists:member("link_0", Targets)).
 
+%% An odd fanout exercises unequal halves. Output zero must remain the low bit.
+-spec wide_ready_mask_test() -> ok.
+wide_ready_mask_test() ->
+    Count = 41,
+    Build = hls_protocol_transport:plan((config())#{topology := {hls_protocol_network_fixture, observers, [Count]}}),
+    #{transition := #{commit := [{"source_0", {xls_dslx, call, _, Args}}]}} =
+        hls_protocol_transport:descriptor(Build),
+    {Bits, Depth} = ready_mask(lists:last(Args)),
+    ?assertEqual(["boundary_0_" ++ integer_to_list(I) ++ "_ready" || I <- lists:seq(Count - 1, 0, -1)], Bits),
+    ?assert(Depth =< 6).
+
+%% Read the generated expression from most to least significant bit.
+-spec ready_mask(term()) -> {[string()], non_neg_integer()}.
+ready_mask({xls_dslx, binary, '++', High, Low}) ->
+    {Upper, A} = ready_mask(High),
+    {Lower, B} = ready_mask(Low),
+    {Upper ++ Lower, 1 + max(A, B)};
+ready_mask({xls_dslx, field, {xls_dslx, ref, "io"}, Name}) ->
+    {[Name], 0}.
+
 %% Sparse placement retains canonical-validation nodes before the same native capture commit.
 -spec crossing_validation_is_retained_test() -> ok.
 crossing_validation_is_retained_test() ->
