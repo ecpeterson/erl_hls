@@ -16,9 +16,11 @@ Its bounding box may include other actors, so the marker must be inert
 there too. Every point must be independently consumable before the marker.
 Keep within each actor's mailbox and call budget.
 
-Timeout is a single budget in milliseconds. A rejection, lost endpoint
-or timeout raises and abandons the reply aliases. Some work may already
-have run. Do not replay the batch on that evidence.
+Concurrent batches can interleave. Wait for all of them before a shared release.
+Timeout is a single budget in milliseconds. An admission refusal, loss
+while waiting for admission, or fence failure raises and abandons the
+reply aliases. Some work may already have run. Check every returned
+request ID for later failures.
 """.
 -spec send([{pid(), tuple()}], tuple(), pos_integer()) -> [gen_server:request_id()].
 send([], _, _) ->
