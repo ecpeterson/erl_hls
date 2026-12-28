@@ -182,7 +182,7 @@ def checked_provenance(value: object) -> dict[str, str]:
 
 
 def unit_commands(unit: dict, tools: dict[str, ToolIdentity], *, skip_bdd: bool = False,
-                  skip_proc_state_narrow: bool = False) -> list[Command]:
+                  skip_proc_state_narrow: bool = False, opt_level: int | None = None) -> list[Command]:
     """Keep command construction shared by preview and execution, including literal schedule flags."""
     stage = Path(unit['directory'])
     raw, optimized = str(stage / 'raw.ir'), str(stage / 'optimized.ir')
@@ -190,6 +190,10 @@ def unit_commands(unit: dict, tools: dict[str, ToolIdentity], *, skip_bdd: bool 
     if skip_proc_state_narrow:
         skipped.append('proc_state_narrow')
     options = ['--skip_passes=' + ','.join(skipped)] if skipped else []
+    if opt_level is not None:
+        if type(opt_level) is not int or opt_level not in (1, 2, 3):
+            raise ValueError('opt_level must be 1, 2 or 3')
+        options.append(f'--opt_level={opt_level}')
     rows = [
         ('convert', 'ir_converter_main',
          ['--warnings_as_errors=false', '--top=' + unit['top'],
@@ -224,11 +228,12 @@ def build_request(source_build_sha256: str, tools: dict[str, ToolIdentity],
 
 
 def plan_build(xls: Path, directory: Path, *, skip_bdd: bool = False,
-               skip_proc_state_narrow: bool = False) -> BuildPlan:
+               skip_proc_state_narrow: bool = False, opt_level: int | None = None) -> BuildPlan:
     """Verify frozen inputs and resolve commands without writing or running tools.
 
     All relative paths in commands are interpreted inside a private snapshot.
-    Both optional pass exclusions apply to every optimization command.
+    The level and optional pass exclusions apply to every optimization command.
+    Omit opt_level to keep the selected tool's default.
     The emitter's literal scheduling flags are unchanged.
     Optional metadata must be an object and is retained without interpreting it.
     """
@@ -278,7 +283,8 @@ def plan_build(xls: Path, directory: Path, *, skip_bdd: bool = False,
                     continue
                 if str(path.relative_to(directory)) not in bound:
                     raise ValueError('unbound DSLX input: ' + str(path.relative_to(directory)))
-        commands = unit_commands(unit, tools, skip_bdd=skip_bdd, skip_proc_state_narrow=skip_proc_state_narrow)
+        commands = unit_commands(unit, tools, skip_bdd=skip_bdd, opt_level=opt_level,
+                                 skip_proc_state_narrow=skip_proc_state_narrow)
         names = [command[key] for command in commands for key in ('output', 'log')]
         names.append(str(Path(unit['directory']) / 'commands.json'))
         if len(set(names)) != len(names) or set(names) & (bound.keys() | products):
@@ -305,6 +311,8 @@ def plan_build(xls: Path, directory: Path, *, skip_bdd: bool = False,
         request['skip_bdd'] = True
     if skip_proc_state_narrow:
         request['skip_proc_state_narrow'] = True
+    if opt_level is not None:
+        request['opt_level'] = opt_level
     return {'version': 2, 'directory': str(directory),
             'source_build_sha256': source_build_sha256, 'metadata': metadata,
             'provenance': provenance, 'inputs': manifest['inputs'], 'xls_tools': tools,
@@ -319,7 +327,8 @@ def revalidate_plan(plan: BuildPlan) -> None:
         raise ValueError('source build tools do not share one root')
     current = plan_build(Path(roots.pop()), Path(plan['directory']),
                          skip_bdd=plan['request'].get('skip_bdd') is True,
-                         skip_proc_state_narrow=plan['request'].get('skip_proc_state_narrow') is True)
+                         skip_proc_state_narrow=plan['request'].get('skip_proc_state_narrow') is True,
+                         opt_level=plan['request'].get('opt_level'))
     if current['request_sha256'] != plan['request_sha256'] or current['request'] != plan['request']:
         raise ValueError('source build changed before implementation reuse')
 
@@ -578,14 +587,15 @@ def materialize_implementation(release: Path, record: ImplementationRecord,
 
 def compile_build(xls: Path, directory: Path, *, output: Path | None = None,
                   cache: Path | None = None, timeout: float = 300, skip_bdd: bool = False,
-                  skip_proc_state_narrow: bool = False) -> Path:
+                  skip_proc_state_narrow: bool = False, opt_level: int | None = None) -> Path:
     """Compile or reuse checked stages and return one complete immutable release.
 
     The default managed output is SOURCE/compiled. A failed stage leaves the last
-    release selected; retry reuses completed stages. Changing either pass option selects
+    release selected; retry reuses completed stages. Changing optimizer options selects
     a distinct request while allowing reuse of converted IR.
     """
-    plan = plan_build(xls, directory, skip_bdd=skip_bdd, skip_proc_state_narrow=skip_proc_state_narrow)
+    plan = plan_build(xls, directory, skip_bdd=skip_bdd, opt_level=opt_level,
+                      skip_proc_state_narrow=skip_proc_state_narrow)
     source = Path(plan['directory'])
     output = managed_output(source / 'compiled' if output is None else output)
     selected_cache = Path(cache or output.parent / '.xls-cache').absolute()
@@ -704,6 +714,7 @@ def main() -> None:
     """Preview a frozen recipe or publish its complete compiled release through the common executor."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='verify and print snapshot-relative commands without executing')
+    parser.add_argument('--opt-level', type=int, choices=(1, 2, 3), help='set the XLS optimizer level in every unit')
     parser.add_argument('--skip-bdd', action='store_true', help='omit BDD-based optimizer passes in every unit')
     parser.add_argument('--skip-proc-state-narrow', action='store_true',
                         help='omit the XLS proc state range analysis pass in every unit')
@@ -713,7 +724,8 @@ def main() -> None:
     parser.add_argument('xls', type=Path)
     parser.add_argument('directory', type=Path)
     args = parser.parse_args()
-    options = dict(skip_bdd=args.skip_bdd, skip_proc_state_narrow=args.skip_proc_state_narrow)
+    options = dict(skip_bdd=args.skip_bdd, opt_level=args.opt_level,
+                   skip_proc_state_narrow=args.skip_proc_state_narrow)
     if args.dry_run:
         print(json.dumps(plan_build(args.xls, args.directory, **options), indent=2))
     else:
