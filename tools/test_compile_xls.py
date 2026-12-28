@@ -42,6 +42,16 @@ NATIVE_XLS = None
 
 class Builds(BuildFixture):
     """Check incremental compiler publication and failure recovery."""
+    def test_linux_memory_includes_swap_until_exit(self) -> None:
+        """An unreaped child can exit between wait4 and the sample."""
+        with patch.object(Path, 'read_text', return_value='State:\tR (running)\nVmRSS:\t  789 kB\nVmSwap:\t 123 kB\n'):
+            self.assertEqual(compiler.linux_memory(1), 912 * 1024)
+        with patch.object(Path, 'read_text', return_value='State:\tZ (zombie)\n'):
+            self.assertEqual(compiler.linux_memory(1), 0)
+        with patch.object(Path, 'read_text', return_value='State:\tS (sleeping)\nVmRSS:\t 789 kB\n'):
+            with self.assertRaisesRegex(RuntimeError, 'VmSwap'):
+                compiler.linux_memory(1)
+
     def test_cold_warm_and_relocated_build(self):
         release = self.build()
         self.assertEqual(self.statuses(), dict(ir=False, opt=False, codegen=False))
@@ -268,6 +278,30 @@ class Builds(BuildFixture):
         self.assertNotEqual((new / 'counter.v').read_text(), 'corrupted published RTL')
         self.assertTrue(list(self.cache.glob('ir/*.damaged-*')))
         self.assertTrue(list(new.parent.glob('*.damaged-*')))
+
+    def test_memory_budget_stops_only_new_work(self) -> None:
+        """A tiny budget trips on a paused Python stub and leaves the last release available."""
+        old = self.build()
+        with patch.dict(os.environ, {'HLS_XLS_MEMORY_MIB': '1', 'XLS_TEST_PAUSE': 'ir',
+                                     'XLS_TEST_READY': str(self.root / 'ready')}):
+            self.assertEqual(self.build(), old)
+            self.assertTrue(all(self.statuses().values()))
+            self.source.write_text('import helper; // changed\n')
+            with self.assertRaisesRegex(MemoryError, 'HLS_XLS_MEMORY_MIB=1'):
+                self.build(timeout=3)
+        self.assertEqual(self.output.resolve(), old)
+        report = json.loads(self.output.with_suffix('.run.json').read_text())
+        timing = json.loads((Path(report['attempt']) / 'time.json').read_text())
+        self.assertIn('HLS_XLS_MEMORY_MIB=1', timing['error'])
+        self.assertLess(timing['returncode'], 0)
+
+    def test_invalid_memory_budget_rejected_before_launch(self) -> None:
+        """Invalid budget settings must not silently disable the guard."""
+        for value in ('', '-1', '0', '0.5', '16GB'):
+            with self.subTest(value=value), patch.dict(os.environ, {'HLS_XLS_MEMORY_MIB': value}):
+                with self.assertRaisesRegex(ValueError, 'HLS_XLS_MEMORY_MIB'):
+                    self.build()
+        self.assertFalse(self.calls.exists())
 
     def test_timeout_kills_compiler_and_preserves_release(self):
         old = self.build()
