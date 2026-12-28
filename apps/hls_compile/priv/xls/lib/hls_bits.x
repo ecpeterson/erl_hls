@@ -1,32 +1,22 @@
+// Reverse the complete bytes in a word. Pad the low end with a byte so
+// that even an empty word converts to a nonempty array, then drop it.
+fn reverse_bytes<N: u32>(value: bits[N]) -> bits[N] {
+  const_assert!(N % u32:8 == u32:0);
+  let bytes = (value ++ u8:0) as u8[N / u32:8 + u32:1];
+  (array_rev(bytes) as bits[N + u32:8]) as bits[N]
+}
+
 // Erlang writes the low byte of a /little integer first, followed by further
-// complete bytes and finally any partial high byte. In stream order, the first
-// physical bit is the MSB. Conversion indices depend only on the static width;
-// inlining and unrolling reduce these permutations to wires.
-fn permute<N: u32, FROM_STREAM: bool>(value: bits[N]) -> bits[N] {
-  // The extra byte keeps both slices well-typed even for N < 8. It is
-  // discarded after the fixed permutation and adds no physical storage.
-  let extended = value as bits[N + u32:8];
-  let full = for (i, result): (u32, bits[N + u32:8]) in u32:0..(N / u32:8) {
-    let packed_index = i * u32:8;
-    let stream_index = N - packed_index - u32:8;
-    let source = if FROM_STREAM { stream_index } else { packed_index };
-    let target = if FROM_STREAM { packed_index } else { stream_index };
-    bit_slice_update(result, target, extended[source+:u8])
-  } (zero!<bits[N + u32:8]>());
-  let remainder = N % u32:8;
-  let source = if FROM_STREAM { u32:0 } else { N - remainder };
-  let target = if FROM_STREAM { N - remainder } else { u32:0 };
-  bit_slice_update(full, target, extended[source+:bits[N % u32:8]]) as bits[N]
-}
-
-// Reorders a packed little-endian integer into first-physical-bit-first stream order.
+// complete bytes and finally any partial high byte. The first stream bit is the MSB.
 pub fn to_stream<N: u32>(value: bits[N]) -> bits[N] {
-  permute<N, false>(value)
+  let full = N - N % u32:8;
+  reverse_bytes(value as bits[N - N % u32:8]) ++ value[full+:bits[N % u32:8]]
 }
 
-// Reconstructs a packed little-endian integer from its physical stream ordering.
+// Move a trailing partial byte back above the little-endian whole bytes.
 pub fn from_stream<N: u32>(value: bits[N]) -> bits[N] {
-  permute<N, true>(value)
+  let tail = N % u32:8;
+  (value as bits[N % u32:8]) ++ reverse_bytes(value[tail+:bits[N - N % u32:8]])
 }
 
 // Append padding to a physical bitstring, without extending its numeric value.
@@ -83,4 +73,19 @@ fn fixed_bitstring_projections() {
   assert_eq(same_integer(s8:-1, u8:255), false);
   assert_eq(same_integer(s32:255, u8:255), true);
   assert_eq(same_bits((u8:1,), (u16:1,)), false);
+}
+
+// Check physical byte order independently in each direction, including partial bytes.
+#[test]
+fn little_endian_stream_order() {
+  assert_eq(to_stream(bits[0]:0), bits[0]:0);
+  assert_eq(from_stream(bits[0]:0), bits[0]:0);
+  assert_eq(from_stream(u7:0x56), u7:0x56);
+  assert_eq(to_stream(u8:0xab), u8:0xab);
+  assert_eq(to_stream(u16:0x1234), u16:0x3412);
+  assert_eq(from_stream(u16:0xabcd), u16:0xcdab);
+  assert_eq(to_stream(u20:0xabcde), u20:0xdebca);
+  assert_eq(from_stream(u20:0xdebca), u20:0xabcde);
+  assert_eq(to_stream(bits[65]:0x1_1234_5678_9abc_def0), u64:0xf0de_bc9a_7856_3412 ++ true);
+  assert_eq(from_stream(u64:0xf0de_bc9a_7856_3412 ++ true), bits[65]:0x1_1234_5678_9abc_def0);
 }

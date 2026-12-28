@@ -7,6 +7,7 @@ commands and dependencies to execute(); the executor never chooses a schedule.
 from collections.abc import Callable, Iterator, Mapping, Sequence
 import argparse
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import json
@@ -273,6 +274,53 @@ def mapped_source(generated: Path, line: int, column: int) -> tuple[str, int] | 
         return None
 
 
+def linux_memory(pid: int) -> int:
+    """Sample resident and swapped bytes while the unreaped child still owns memory."""
+    status = Path(f"/proc/{pid}/status").read_text(errors="replace")
+    if re.search(r"^State:\s+[ZX]", status, re.M):
+        return 0
+    sizes = re.findall(r"^(?:VmRSS|VmSwap):\s+(\d+) kB$", status, re.M)
+    if len(sizes) != 2:
+        raise RuntimeError(f"cannot read VmRSS and VmSwap from /proc/{pid}/status")
+    return sum(map(int, sizes)) * 1024
+
+
+def memory_guard() -> Callable[[int], None] | None:
+    """Select the optional per-tool budget before launch. The budget has no effect on cached products."""
+    value = os.environ.get("HLS_XLS_MEMORY_MIB")
+    if value is None:
+        return None
+    if not re.fullmatch(r"[0-9]+", value) or not int(value):
+        raise ValueError("HLS_XLS_MEMORY_MIB must be a positive integer")
+    limit = int(value) * 1024 * 1024
+    if platform.system() == "Linux":
+        sample = linux_memory
+    elif platform.system() == "Darwin":
+        import ctypes
+        rusage = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+
+        def sample(pid: int) -> int:
+            """Use the larger of resident bytes and physical footprint, including compressed memory."""
+            # sys/resource.h rusage_info_v0 has a 16-byte UUID and ten uint64_t fields.
+            info = (ctypes.c_uint64 * 12)()
+            if rusage(pid, 0, ctypes.byref(info)):
+                error = ctypes.get_errno()
+                if error == errno.ESRCH:  # Exited after wait4.
+                    return 0
+                raise OSError(error, f"proc_pid_rusage({pid}) failed")
+            return max(info[8], info[9])
+    else:
+        raise RuntimeError("HLS_XLS_MEMORY_MIB requires Linux or macOS")
+
+    def check(pid: int) -> None:
+        """Route budget overruns through the same group cleanup as a timeout."""
+        used = sample(pid)
+        if used > limit:
+            raise MemoryError(f"stage used {used} bytes, exceeded HLS_XLS_MEMORY_MIB={value}")
+
+    return check
+
+
 def run(argv: list[str], work: Path, output: str, timeout: float, *,
         cwd: Path | None = None, allow_empty: bool = False,
         expect_failure: str | None = None) -> dict[str, Any]:
@@ -282,9 +330,11 @@ def run(argv: list[str], work: Path, output: str, timeout: float, *,
     allow empty stdout or require a positive exit and a matching diagnostic;
     signals and timeouts never count as an expected rejection. cwd only changes
     the command's working directory, not the retained log/product location.
+    HLS_XLS_MEMORY_MIB optionally limits the sampled memory of the direct child.
     """
     if expect_failure is not None:
         re.compile(expect_failure)
+    check_memory = memory_guard()
     started = time.monotonic()
     (work / "time.json").unlink(missing_ok=True)
     (work / output).parent.mkdir(parents=True, exist_ok=True)
@@ -299,6 +349,8 @@ def run(argv: list[str], work: Path, output: str, timeout: float, *,
                     break
                 if time.monotonic() - started >= timeout:
                     raise TimeoutError(f"stage exceeded {timeout:g} seconds")
+                if check_memory:
+                    check_memory(process.pid)
                 time.sleep(0.02)
         except BaseException as error:
             try:
