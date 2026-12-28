@@ -157,6 +157,30 @@ class SourceBuildExecutorTests(unittest.TestCase):
                                               cache=self.cache, skip_bdd=True), second)
         self.assertEqual(len(self.invocations()), count)
 
+    def test_proc_state_narrowing(self) -> None:
+        """The simulation switch composes with BDD exclusions and reuses only the input IR."""
+        args = [sys.executable, driver.__file__, self.xls, self.bundle, '--skip-proc-state-narrow',
+                '--output', self.output, '--cache', self.cache]
+        ordinary = self.compile()
+        for flag in ([], ['--skip-bdd']):
+            before = len(self.invocations())
+            preview = json.loads(subprocess.check_output([*args, *flag, '--dry-run']))
+            for unit in preview['units']:
+                convert, optimize, _ = unit['commands']
+                opts, raw = optimize['arguments']
+                self.assertEqual(raw, convert['output'])
+                skipped = opts.removeprefix('--skip_passes=').split(',')
+                self.assertIn('proc_state_narrow', skipped)
+                self.assertEqual('bdd_cse' in skipped, bool(flag))
+            subprocess.run([*args, *flag], check=True, stdout=subprocess.PIPE)
+            release = self.output.resolve(strict=True)
+            self.assertNotEqual(release, ordinary)
+            self.assertEqual(json.loads((release / 'compiled.json').read_text())['build_request']['descriptor'],
+                             preview['request'])
+            self.assertEqual([call['stage'] for call in self.invocations()[before:]],
+                             ['opt', 'codegen'] * len(preview['units']))
+        self.assertEqual(self.compile(), ordinary)
+
     def test_preview_and_execution_use_identical_relative_commands(self) -> None:
         """Preview is read-only; cold execution preserves explicit schedules and relative product listings."""
         before = self.bound_snapshot()
