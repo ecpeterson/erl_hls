@@ -13,6 +13,10 @@ type Operation = bits[@@OPERATION_BITS@@];
 type Status = bits[@@STATUS_BITS@@];
 type Action = bits[@@ACTION_BITS@@];
 type Fault = bits[@@FAULT_BITS@@];
+type Phase = bits[@@PHASE_BITS@@];
+
+// One change per session can await a snapshot. The full reply rearms notices.
+enum Notice : u2 { DISABLED = 0, ARMED = 1, PENDING = 2, SENT = 3 }
 
 const SUPERVISED = @@SUPERVISED@@;
 const PACKET_BITS = u32:@@PACKET_BITS@@;
@@ -172,6 +176,7 @@ pub struct State {
   application_tx: Packet, application_tx_valid: bool, application_position: u32,
   management_pending: bool, management_request: u32, management_header: u32, management_route: u32,
   management_status: Status, management_action: Action,
+  notice: Notice, observed_phase: Phase,
   calls: Call[SLOT_COUNT], @@FENCE_FIELD@@ incarnation: u64, last_request: u32,
   sequence: u32, cursor: u32, fault: bool, session: u64, attached: bool,
   watched: u64, acknowledged: u64, retirement: Retirement,
@@ -278,7 +283,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   let management_packet = s.management_rx.packet;
   let management_session = pair(management_packet,u32:0) == s.session && s.attached;
   let management = Packet { payload: management_packet.payload >> u32:64, ..management_packet };
-  let management_inspect = management.header[24+:u8] == u8:0 && management.header[0+:u8] == u8:3;
+  let subscribe = management.header[24+:u8] == u8:4 && management.header[0+:u8] == u8:3;
+  let management_inspect = subscribe || (management.header[24+:u8] == u8:0 && management.header[0+:u8] == u8:3);
   let management_request = management.header[24+:u8] == u8:1 && management.header[0+:u8] == u8:11;
   let management_watch = SUPERVISED && management.header[24+:u8] == u8:2 && management.header[0+:u8] == u8:5;
   let management_ack = SUPERVISED && management.header[24+:u8] == u8:3 && management.header[0+:u8] == u8:5;
@@ -414,6 +420,16 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
   } else { s.application_tx };
   let management_take = management_valid && (management_inspect || management_observer || SUPERVISED || core.output.management_response_valid);
   let management_capture = connected && s.management_pending && mgmt_space;
+  // A snapshot already covers this edge's observed changes. A blocked output
+  // retains one pending hint. A complete input command takes precedence.
+  let changed = core.output.domain_phase != s.observed_phase || current != s.incarnation || watch_departed;
+  let pending = s.notice == Notice::PENDING || (s.notice == Notice::ARMED && changed);
+  let notify = connected && pending && mgmt_space && !management_take && !management_capture;
+  let notice = if management_take && subscribe { Notice::ARMED }
+    else if management_capture && s.notice != Notice::DISABLED { Notice::ARMED }
+    else if notify { Notice::SENT } else if pending { Notice::PENDING } else { s.notice };
+  let hint = Packet { route:u32:0, header:framing::header(u32:0,u8:4,u8:2),
+    payload:s.session as bits[PACKET_BITS] };
   let wire_fault = s.fault || (output_take && !valid_reply) || exhausted ||
     (connected && management_session && s.management_rx.full && (s.management_rx.bad || !(management_inspect || management_request || management_observer) || !management_envelope_valid || (management_request && !management_codes_valid)));
   let next: State = State {
@@ -428,9 +444,11 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
     fault:wire_fault, session:s.session, attached:s.attached && !wire_fault,
     management_rx:if management_take || (connected && s.management_rx.full && !management_session) {zero!<Receive>()} else {mgmt_rx},
     application_rx:if input_take || (connected && s.application_rx.full && !application_session) {zero!<Receive>()} else {app_rx},
-    management_tx:if management_capture {snapshot(State{sequence:new_sequence,retirement:receipt,..s},core.output)} else {s.management_tx},
-    management_tx_valid:management_capture || (s.management_tx_valid && !mgmt_done),
-    management_position:if mgmt_done || management_capture {u32:0} else {s.management_position+(connected && s.management_tx_valid && io.management_output_ready) as u32},
+    notice, observed_phase:core.output.domain_phase,
+    management_tx:if management_capture {snapshot(State{sequence:new_sequence,retirement:receipt,..s},core.output)}
+      else if notify {hint} else {s.management_tx},
+    management_tx_valid:management_capture || notify || (s.management_tx_valid && !mgmt_done),
+    management_position:if mgmt_done || management_capture || notify {u32:0} else {s.management_position+(connected && s.management_tx_valid && io.management_output_ready) as u32},
     application_tx, application_tx_valid:input_take || output_emit || publish || (s.application_tx_valid && !app_done),
     application_position:if app_done || input_take || output_emit {u32:0} else {s.application_position+(connected && s.application_tx_valid && io.application_output_ready) as u32},
     management_pending:management_take || (s.management_pending && !management_capture),
