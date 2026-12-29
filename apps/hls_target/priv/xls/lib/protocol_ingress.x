@@ -10,6 +10,12 @@ pub struct Target<N: u32, D: u32> { selector: u2, points: Point[N], domains: Dom
 // Checked packet decoding; invalid commands must never enter the pending register.
 pub struct Decoded<N: u32> { frame: bits[axis::FRAME_BITS], selected: bits[N], canonical: bool }
 
+// Reduce mismatches directly. Narrowing a frame-wide comparison against a
+// constant makes the XLS scheduler rebuild the constant for each bit.
+fn matches(frame: bits[axis::FRAME_BITS], d: Domain) -> bool {
+  d.valid && !or_reduce((frame & d.mask) ^ d.value)
+}
+
 // Decode the ordinary flattened SpatialFrame (rectangle, selector, Frame struct).
 // N>=1, T>=1, D>=1, 1<=width,height<=65536; tables come from source binding.
 pub fn decode<N: u32, D: u32, T: u32>(packet: bits[axis::FRAME_BITS + u32:66], targets: Target<N,D>[T], width: u32, height: u32) -> Decoded<N> {
@@ -23,7 +29,7 @@ pub fn decode<N: u32, D: u32, T: u32>(packet: bits[axis::FRAME_BITS + u32:66], t
   for (k, decoded): (u32, Decoded<N>) in u32:0..T {
     let target = targets[k];
     let canonical = for (j, matched): (u32, bool) in u32:0..D {
-      let d = target.domains[j]; matched || (d.valid && (frame & d.mask) == d.value)
+      matched || matches(frame, target.domains[j])
     }(false);
     let selected = for (j, mask): (u32, bits[N]) in u32:0..N {
       let p = target.points[j];
