@@ -162,13 +162,14 @@ class SourceBuildExecutorTests(unittest.TestCase):
         ordinary = self.compile()
         self.assertNotIn('opt_level', driver.plan_build(self.xls, self.bundle)['request'])
         args = [sys.executable, driver.__file__, self.xls, self.bundle, '--opt-level', '1',
-                '--skip-bdd', '--skip-proc-state-narrow', '--output', self.output, '--cache', self.cache]
+                '--skip-ternary-narrow', '--skip-bdd', '--skip-proc-state-narrow',
+                '--output', self.output, '--cache', self.cache]
         preview = json.loads(subprocess.check_output([*args, '--dry-run']))
         self.assertEqual(preview['request']['opt_level'], 1)
         for unit in preview['units']:
             convert, optimize, _ = unit['commands']
             passes, level, raw = optimize['arguments']
-            self.assertIn('proc_state_narrow', passes)
+            self.assertTrue(passes.endswith(',proc_state_narrow,narrow(Ternary)'))
             self.assertIn('bdd_cse', passes)
             self.assertEqual((level, raw), ('--opt_level=1', convert['output']))
         count = len(self.invocations())
@@ -184,21 +185,28 @@ class SourceBuildExecutorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'opt_level'):
                 driver.plan_build(self.xls, self.bundle, opt_level=invalid)
 
-    def test_proc_state_narrowing(self) -> None:
-        """The simulation switch composes with BDD exclusions and reuses only the input IR."""
-        args = [sys.executable, driver.__file__, self.xls, self.bundle, '--skip-proc-state-narrow',
+    def test_narrowing_switches(self) -> None:
+        """Each narrowing switch composes with BDD exclusions and reuses only the input IR."""
+        args = [sys.executable, driver.__file__, self.xls, self.bundle,
                 '--output', self.output, '--cache', self.cache]
         ordinary = self.compile()
-        for flag in ([], ['--skip-bdd']):
+        self.assertNotIn('skip_ternary_narrow', driver.plan_build(self.xls, self.bundle)['request'])
+        for flag, passes in [
+            (['--skip-proc-state-narrow'], ['proc_state_narrow']),
+            (['--skip-bdd', '--skip-proc-state-narrow'], [*driver.BDD_PASSES, 'proc_state_narrow']),
+            (['--skip-ternary-narrow'], ['narrow(Ternary)']),
+            (['--skip-bdd', '--skip-ternary-narrow'], [*driver.BDD_PASSES, 'narrow(Ternary)']),
+        ]:
             before = len(self.invocations())
             preview = json.loads(subprocess.check_output([*args, *flag, '--dry-run']))
+            if '--skip-ternary-narrow' in flag:
+                self.assertIs(preview['request']['skip_ternary_narrow'], True)
+            else:
+                self.assertNotIn('skip_ternary_narrow', preview['request'])
             for unit in preview['units']:
                 convert, optimize, _ = unit['commands']
-                opts, raw = optimize['arguments']
-                self.assertEqual(raw, convert['output'])
-                skipped = opts.removeprefix('--skip_passes=').split(',')
-                self.assertIn('proc_state_narrow', skipped)
-                self.assertEqual('bdd_cse' in skipped, bool(flag))
+                self.assertEqual(optimize['arguments'],
+                                 ['--skip_passes=' + ','.join(passes), convert['output']])
             subprocess.run([*args, *flag], check=True, stdout=subprocess.PIPE)
             release = self.output.resolve(strict=True)
             self.assertNotEqual(release, ordinary)
@@ -206,6 +214,10 @@ class SourceBuildExecutorTests(unittest.TestCase):
                              preview['request'])
             self.assertEqual([call['stage'] for call in self.invocations()[before:]],
                              ['opt', 'codegen'] * len(preview['units']))
+            count = len(self.invocations())
+            subprocess.run([*args, *flag], check=True, stdout=subprocess.PIPE)
+            self.assertEqual(self.output.resolve(strict=True), release)
+            self.assertEqual(len(self.invocations()), count)
         self.assertEqual(self.compile(), ordinary)
 
     def test_preview_and_execution_use_identical_relative_commands(self) -> None:

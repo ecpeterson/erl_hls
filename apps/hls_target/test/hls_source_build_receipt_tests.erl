@@ -20,11 +20,18 @@ optimizer_receipt_test() ->
         Narrow = <<"--skip_passes=proc_state_narrow">>,
         Both = #{<<"skip_bdd">> => true, <<"skip_proc_state_narrow">> => true},
         Combined = <<Bdd/binary, ",proc_state_narrow">>,
+        Ternary = <<"--skip_passes=narrow(Ternary)">>,
+        Three = Both#{<<"skip_ternary_narrow">> => true},
+        AllPasses = <<Combined/binary, ",narrow(Ternary)">>,
         Skips = [
             {#{}, []},
             {#{<<"skip_bdd">> => true}, [Bdd]},
             {#{<<"skip_proc_state_narrow">> => true}, [Narrow]},
-            {Both, [Combined]}
+            {Both, [Combined]},
+            {#{<<"skip_ternary_narrow">> => true}, [Ternary]},
+            {maps:remove(<<"skip_proc_state_narrow">>, Three), [<<Bdd/binary, ",narrow(Ternary)">>]},
+            {maps:remove(<<"skip_bdd">>, Three), [<<Narrow/binary, ",narrow(Ternary)">>]},
+            {Three, [AllPasses]}
         ],
         Levels = [
             {#{}, []},
@@ -42,7 +49,7 @@ optimizer_receipt_test() ->
             end,
             [Configure(maps:merge(S, L), Flags ++ Level) || {S, Flags} <- Skips, {L, Level} <- Levels]
         ),
-        All = Both#{<<"opt_level">> => 1},
+        All = Three#{<<"opt_level">> => 1},
         One = <<"--opt_level=1">>,
         lists:foreach(
             fun({Options, Args}) -> rejected(Root, SourceBuild, Configure(Options, Args)) end,
@@ -50,10 +57,14 @@ optimizer_receipt_test() ->
                 {#{}, [Bdd]},
                 {Both, []},
                 {Both, [Bdd, Narrow]},
-                {All, [One, Combined]},
+                {Three, [Combined]},
+                {Three, [<<Bdd/binary, ",narrow(Ternary),proc_state_narrow">>]},
+                {All, [One, AllPasses]},
                 {#{<<"skip_bdd">> => true}, [<<"--skip_passes=bdd_cse">>]},
                 {#{<<"skip_bdd">> => false}, []},
                 {#{<<"skip_proc_state_narrow">> => 1}, [Narrow]},
+                {#{<<"skip_ternary_narrow">> => false}, []},
+                {#{<<"skip_ternary_narrow">> => true}, [<<"--skip_passes=narrow">>]},
                 {#{<<"opt_level">> => 0}, [<<"--opt_level=0">>]},
                 {#{<<"opt_level">> => 4}, [<<"--opt_level=4">>]},
                 {#{<<"opt_level">> => 1.0}, [One]},
@@ -61,7 +72,7 @@ optimizer_receipt_test() ->
             ]
         ),
         ok = file:write_file(filename:join(Root, "network/optimized.ir"), <<"stale">>),
-        rejected(Root, SourceBuild, Configure(All, [Combined, One]))
+        rejected(Root, SourceBuild, Configure(All, [AllPasses, One]))
     end).
 
 %% Exact receipt relations pass; changed identities, provenance or products reject.

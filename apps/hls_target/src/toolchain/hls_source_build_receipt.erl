@@ -135,7 +135,8 @@ optimizer_flags(Request) ->
     Bdd = <<"bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>,
     Passes =
         skipped(Request, <<"skip_bdd">>, Bdd) ++
-            skipped(Request, <<"skip_proc_state_narrow">>, <<"proc_state_narrow">>),
+            skipped(Request, <<"skip_proc_state_narrow">>, <<"proc_state_narrow">>) ++
+            skipped(Request, <<"skip_ternary_narrow">>, <<"narrow(Ternary)">>),
     Flags =
         case Passes of
             [] -> [];
