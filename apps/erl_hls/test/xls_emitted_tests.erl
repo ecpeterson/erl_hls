@@ -40,6 +40,17 @@ dependency_bytes_are_sealed_and_preserved_by_composition_test() ->
     ?assertError(emitted_module_mismatch, xls_emitted:sites(Bad)),
     ?assertError(emitted_module_mismatch, xls_emitted:with_bytes(Bad, "// main\n")).
 
+%% An added binding belongs to this artifact and cannot shadow an existing import.
+-spec composed_imports_test() -> ok.
+composed_imports_test() ->
+    Base = xls_emitted:new([], "// owner\n"),
+    Imports = #{"actor_0/binding.x" => <<"// binding\n">>},
+    Bound = xls_emitted:with_bytes(Base, "// receiver\n", Imports),
+    ?assertEqual(Imports, xls_emitted:dependencies(Bound)),
+    ?assertError({badmatch, true}, xls_emitted:with_bytes(Bound, [], Imports)),
+    ?assertError({invalid_dependency_path, "../binding.x"},
+                 xls_emitted:with_bytes(Base, [], #{"../binding.x" => <<>>})).
+
 %% Nested imports are written beside the chosen main filename and can be regenerated.
 -spec write_includes_imports_and_replaces_generated_files_test() -> ok.
 write_includes_imports_and_replaces_generated_files_test() ->

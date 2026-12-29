@@ -2,6 +2,26 @@
 -moduledoc "Fresh-source sharing checks reject ambiguous ownership and unsupported source families before emission.".
 -include_lib("eunit/include/eunit.hrl").
 
+%% Only the ungrouped site can use the original module's tick ABI.
+-spec separate_actors_test_() -> term().
+separate_actors_test_() ->
+    {timeout, 60, fun() ->
+        Config = #{sources => [{"apps/hls_fabric/test/hls_protocol_arithmetic_fixture.erl", []}],
+                   topology => {hls_protocol_arithmetic_fixture, topology, [3]}, actor_limit => 3},
+        Program = hls_protocol_transport:prepare(Config),
+        Place = fun(Members) ->
+            Build = hls_protocol_transport:plan(Program, #{arithmetic_groups => [Members]}),
+            hls_protocol_transport:separate_actors(Build)
+        end,
+        {_, AllShared} = Place([0, 1, 2]),
+        ?assertEqual(#{}, AllShared),
+        {Mixed, Owners} = Place([0, 1]),
+        ?assertEqual(#{<<"actors/actor_0.x">> => <<"owner_actor_0">>}, Owners),
+        #{files := Files} = hls_protocol_transport:emit(Mixed),
+        ?assertEqual(["actors/receiver_2.x"], [Path || {Path, Data} <- maps:to_list(Files),
+            binary:match(iolist_to_binary(Data), <<"import actor_0.binding as actor_tick;">>) =/= nomatch])
+    end}.
+
 %% Plans originate in an actual ordinary source compilation; indices follow the whole topology.
 -spec source_bound_groups_test() -> ok.
 source_bound_groups_test() ->

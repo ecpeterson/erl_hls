@@ -6,6 +6,7 @@ import sys
 
 from backend_commands import digest, run
 from backend_paths import application_directory
+from domain_endpoint_support import bundle_file, require
 
 
 def emit_command(kind: str, config: Path, output: Path) -> list[str | Path]:
@@ -26,6 +27,29 @@ def compile_build(xls: Path, directory: Path, *, profile: str = 'default',
     run([sys.executable, target/'priv/tools/compile_source_build.py', *cache_arguments, xls, directory],
         directory, 'compile-source-build', timeout=None)
     return (directory/'compiled').resolve()
+
+
+def stream_rtl(release: Path, bundle: Path | None = None) -> list[Path]:
+    """Load only RTL listed in the immutable release and check each file before simulation."""
+    root = release.resolve(strict=True)
+    if bundle is None:
+        bundle = root
+    manifest = json.loads(bundle_file(root, 'compiled.json').read_text())
+    recipe = bundle / 'source-build.json'
+    require(manifest['source_build_sha256'] == digest(recipe), 'stale stream release')
+    source = json.loads(recipe.read_text())
+    require(source['rtl']['.'] == [row['file'] for row in manifest['rtl']['.']],
+            'RTL inventory differs from the source bundle')
+    inputs = {row['file']: row['sha256'] for row in source['inputs']}
+    require(inputs['domain/interface.etf'] == digest(bundle / 'domain/interface.etf'),
+            'stream interface differs from the source bundle')
+    files = []
+    for entry in manifest['rtl']['.']:
+        path = bundle_file(root, entry['file'])
+        require(digest(path) == entry['sha256'], f'RTL digest mismatch for {path}')
+        files.append(path)
+    require(files and len(set(files)) == len(files), 'empty or duplicate RTL file list')
+    return files
 
 
 def compile_clock(xls: Path, source: Path, stage: Path, top: str, module: str,

@@ -195,10 +195,7 @@ fn output(index: u32, observation: domain::Outputs) -> Output {
 // Every continuously eligible source wins within one round of accepted packets;
 // an unavailable source never spends a turn. No payload is selected in this scan.
 pub fn arbitrate(observation: domain::Outputs, ingress: bool, cursor: u32) -> (bool, u32) {
-  let requests = unroll_for! (i, requests):
-      (u32, bool[SOURCE_COUNT]) in u32:0..OUTPUT_COUNT {
-    update(requests, i, output(i, observation).valid)
-  }(update(zero!<bool[SOURCE_COUNT]>(), OUTPUT_COUNT, ingress));
+  let requests = bool[SOURCE_COUNT]:[@@OUTPUT_VALID@@ingress];
   arbitration::select(requests, cursor)
 }
 // One little-endian word from a canonical packet payload.
@@ -341,9 +338,8 @@ pub fn tick(previous: State, io: Inputs) -> Tick {
     @@CROSSING_CONTROL@@
     incarnation, ingress_data: spatial, ..zero!<domain::Inputs>()
   };
-  // Availability is a pre-edge observation, independent of application handshakes.
-  // Only these narrow output fields survive this preview; its successor is unused.
-  let observation: domain::Outputs = domain::tick(s.core, control).output;
+  // Choose a grant from held publications before advancing any receiver.
+  let observation: domain::Outputs = domain::preview(s.core, control);
   let watch_ready = parent_admission && observation.domain_phase == domain_codes::PHASE_READY &&
     observation.domain_current != u64:0 && !core_reset;
   let watch_match = management_epoch == observation.domain_current && management_epoch != u64:0;

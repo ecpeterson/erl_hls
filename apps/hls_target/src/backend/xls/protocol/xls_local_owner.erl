@@ -5,7 +5,7 @@
 -export([ports/1, ports/2]).
 
 %% Composition with an existing actor artifact.
--export([import_owner/2]).
+-export([import_owner/2, import_owner/3]).
 
 -doc "Emits receipt, callback-action, entry/publication and clock-owner DSLX beside the ordinary activation reference. Handled receipts either finish an effect-free activation or retain the final gather head for deferred completion. The slow port composes local_action_at with local_enter_at and requires receipt interception and no received frame during pending internal work. A separated caller must retain the complete action and its actor slot through blocked publication, with no intervening activation or mailbox retirement. Retained replies are part of the registered action and publish before any following entry.".
 -spec ports(xls_actor_codegen:spec()) -> iodata().
@@ -67,12 +67,20 @@ ports(
 
 -doc "Renders a receiver's import facade for an already emitted owner. File is the relative owner DSLX path from the same trusted transport build; its module basename and actor/helper byte hashes bind the import. Retains and rebinds the owner's checked failure codebook and dependencies without source reads.".
 -spec import_owner(hls_local_actor:artifact(), binary()) -> hls_local_actor:artifact().
-import_owner(Owner = #{emitted := Emitted}, File) ->
+import_owner(Owner, File) -> import_owner(Owner, File, inline).
+
+-doc "Bind the receiver tick to inline DSLX or to the compiler-selected combinational Verilog module. The owner always retains its original body.".
+-spec import_owner(hls_local_actor:artifact(), binary(), inline | binary()) ->
+    hls_local_actor:artifact().
+import_owner(Owner = #{emitted := Emitted}, File, Binding) ->
     Bytes = xls_emitted:bytes(Emitted),
     Name = filename:basename(binary_to_list(File), ".x"),
-    Imported = template("local_owner_import", [{<<"@@MODULE@@">>, Name}]),
+    {Import, Tick, Dependencies} = tick_binding(Name, Binding),
+    Imported = template("local_owner_import", [
+        {<<"@@MODULE@@">>, Name}, {<<"@@IMPORT@@">>, Import}, {<<"@@TICK@@">>, Tick}
+    ]),
     Owner#{
-        emitted := xls_emitted:with_bytes(Emitted, Imported),
+        emitted := xls_emitted:with_bytes(Emitted, Imported, Dependencies),
         owner_import => #{
             file => File,
             dslx_sha256 => binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
@@ -82,6 +90,17 @@ import_owner(Owner = #{emitted := Emitted}, File) ->
             ])
         }
     }.
+
+%% XLS optimizes even an external function's DSLX body. Share that definition
+%% across all receivers while retaining a distinct Verilog instance per call.
+-spec tick_binding(string(), inline | binary()) -> {iodata(), string(), #{string() => binary()}}.
+tick_binding(_, inline) ->
+    {[], "source_owner", #{}};
+tick_binding(Name, Module) ->
+    Bytes = template("local_owner_binding", [{<<"@@MODULE@@">>, Name}, {<<"@@RTL@@">>, Module}]),
+    {["import ", Name, ".binding as actor_tick;\n"], "actor_tick", #{
+        filename:join(Name, "binding.x") => Bytes
+    }}.
 
 %% ActorState and source callback types are local to the generated module, so
 %% these fragments fill typed declaration slots rather than rewrite generated code.

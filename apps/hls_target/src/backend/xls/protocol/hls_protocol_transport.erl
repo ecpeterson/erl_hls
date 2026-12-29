@@ -2,7 +2,7 @@
 -moduledoc "Prepares one source snapshot and composes publication, capture links and actor receivers for source-protocol builders. Retains checked programs and layouts, then coordinates their XLS renderers; whole-application connections and progress admission remain separate.".
 
 %% Source preparation and transport planning.
--export([prepare/1, plan/1, plan/2]).
+-export([prepare/1, plan/1, plan/2, separate_actors/1]).
 
 %% Retained source and interface views.
 -export([bundle/1, control/1, descriptor/1]).
@@ -60,6 +60,7 @@
 -record(receiver, {
     descriptor :: actor_descriptor(),
     source :: hls_local_actor:source(),
+    binding = inline :: inline | binary(),
     layout :: hls_protocol_inbox:layout()
 }).
 %% Placement retains source-wide facts by reference; public descriptors are derived views.
@@ -157,6 +158,21 @@ descriptor(
     }
 ) ->
     transport_descriptor(Build, Bundle, Functions, [D || #receiver{descriptor = D} <- Receivers]).
+
+-doc "Assign one combinational module per imported owner source. Return its DSLX path to module mapping for the enclosing build. Receivers with a shared arithmetic ABI keep their specialized body inline.".
+-spec separate_actors(build()) -> {build(), #{binary() => binary()}}.
+separate_actors(Build = #build{receivers = Receivers}) ->
+    {Bound, Modules} = lists:mapfoldl(fun bind_owner/2, #{}, Receivers),
+    {Build#build{receivers = Bound}, Modules}.
+
+%% Only ordinary owners have a common source file across receiver instances.
+-spec bind_owner(#receiver{}, map()) -> {#receiver{}, map()}.
+bind_owner(Receiver = #receiver{source = #{owner_import := #{file := File}}}, Modules) ->
+    Name = filename:basename(File, <<".x">>),
+    Module = <<"owner_", Name/binary>>,
+    {Receiver#receiver{binding = Module}, Modules#{File => Module}};
+bind_owner(Receiver = #receiver{source = #{completion := #{mode := shared}}}, Modules) ->
+    {Receiver, Modules}.
 
 -doc "Returns relative filenames with IO data and the finalized transport descriptor, without writing output. Config maps are prepared and planned; filenames are consulted as config maps with source paths relative to the caller. A retained build needs no source rereads, but emission reads templates. Saved ETF descriptors are not configuration.".
 -spec emit(hls_source_config:transport() | file:filename() | build()) ->
@@ -462,10 +478,15 @@ transport_descriptor(
 %% Render only the receiver's retained ownership/layout and its already rendered ordinary source module.
 -spec emit_receiver(#receiver{}, #{module() => hls_local_actor:artifact()}) -> #emitted_actor{}.
 emit_receiver(
-    #receiver{descriptor = Descriptor = #{module := Module}, source = Source, layout = Layout},
+    #receiver{
+        descriptor = Descriptor = #{module := Module},
+        source = Source,
+        layout = Layout,
+        binding = Binding
+    },
     Modules
 ) ->
-    Owner = receiver_owner(Source, maps:get(Module, Modules)),
+    Owner = receiver_owner(Source, maps:get(Module, Modules), Binding),
     emit_actor(Descriptor, xls_protocol_inbox:attach(Owner, Layout)).
 
 %% Finalized metadata and sidecar files are bound to one exact artifact, without positional list joins.
@@ -605,9 +626,9 @@ delivery(#{source := {Actor, Port}, delivery := Mode}) ->
 
 %% Render a shared ABI or import the already rendered ordinary owner. Layout planning
 %% binds the file; only emission can bind its generated-byte identity.
--spec receiver_owner(hls_local_actor:source(), hls_local_actor:artifact()) ->
+-spec receiver_owner(hls_local_actor:source(), hls_local_actor:artifact(), inline | binary()) ->
     hls_local_actor:artifact().
-receiver_owner(Source = #{completion := #{mode := shared}}, _) ->
+receiver_owner(Source = #{completion := #{mode := shared}}, _, inline) ->
     hls_local_actor:render(Source);
-receiver_owner(#{owner_import := #{file := File}}, Owner) ->
-    xls_local_owner:import_owner(Owner, File).
+receiver_owner(#{owner_import := #{file := File}}, Owner, Binding) ->
+    xls_local_owner:import_owner(Owner, File, Binding).

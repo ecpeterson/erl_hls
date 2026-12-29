@@ -85,13 +85,20 @@ execution_ports(Spec = #{reductions := Reduction, continuations := Events}) ->
             none -> [];
             _ -> " || machine.reduction.status == ReductionStatus::COMPLETE"
         end,
+    Gather = maps:get(gathers, Spec, none),
+    %% Only completion protocols need the decoded reduction or gather state.
+    Status =
+        case {Reduction, Gather} of
+            {none, none} -> "machine_row_from_bits(raw)";
+            _ -> "local_machine(raw, slot)"
+        end,
     Pending = [
         "machine.enter_pending",
         case Events of
             [] -> [];
             _ -> " || machine.next_event != u8:0"
         end,
-        case maps:get(gathers, Spec, none) of
+        case Gather of
             none -> [];
             _ -> " || machine.gather.progress.status == GatherStatus::COMPLETE"
         end,
@@ -113,6 +120,7 @@ execution_ports(Spec = #{reductions := Reduction, continuations := Events}) ->
     {ok, Template} = file:read_file(Path),
     xls_template:render(Template, [
         {<<"@@DECODE@@">>, Decode},
+        {<<"@@STATUS@@">>, Status},
         {<<"@@EXECUTE@@">>, Execute},
         {<<"@@PENDING@@">>, Pending},
         {<<"@@INTERNAL@@">>, Internal}

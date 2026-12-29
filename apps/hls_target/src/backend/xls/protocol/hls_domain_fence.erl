@@ -2,9 +2,9 @@
 -moduledoc "Bind checked rectangle calls to a common pool of hardware collectors.".
 
 -export([enable/3, bindings/1, storage/1]).
--export_type([options/0, plan/0]).
+-export_type([declaration/0, options/0, plan/0]).
 
-%% A selected target has one reply contract for all its checked requests.
+-doc "Target, request, success and error tags for one checked rectangle call.".
 -type declaration() :: {hls_logical_topology:id(), atom(), atom(), atom()}.
 %% A physical sender and the representative must identify the same reply schema.
 -type reply() :: #{

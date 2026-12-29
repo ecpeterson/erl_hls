@@ -92,7 +92,7 @@ Set `HLS_XLS_MEMORY_MIB` to a positive integer to stop an XLS stage when its too
 
 If binary decision diagrams consume too much memory during optimization, try `--skip-bdd` on the same source bundle. This excludes `bdd_cse`, `bdd_simp`, `cond_spec(Bdd)`, `select_lifting` and `collapse_select_chains` from every `opt_main` invocation. Check `--dry-run` for the exact commands. The resulting RTL can be larger, so repeat any hardware measurements. The option preserves the emitter's schedule and selects a distinct build request. Both requests can reuse conversion results.
 
-If XLS spends too long inferring ranges for proc state, `--skip-proc-state-narrow` omits that pass. Use it alone or with `--skip-bdd`. Each combination can reuse conversion and has its own build identity. State registers can be wider, so rerun simulation and check area and timing before deployment.
+If XLS spends too long inferring ranges for proc state, `--skip-proc-state-narrow` omits that pass. To skip only the ternary narrowing pass, use `--skip-ternary-narrow` (`narrow(Ternary)`). Either option can be used alone, together or with `--skip-bdd`. Each combination can reuse conversion and has its own build identity. Registers and datapaths can be wider, so rerun simulation and check area and timing before deployment.
 
 Use `--opt-level 1` to try less optimization in a simulation build. The driver accepts levels 1, 2 and 3. Omitting the option leaves the level up to XLS. Each explicit level selects a separate build and can reuse the converted IR. Compare total build time because a smaller optimizer budget can increase work in code generation and simulation.
 

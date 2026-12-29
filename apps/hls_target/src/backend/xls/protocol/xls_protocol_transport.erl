@@ -84,7 +84,7 @@ descriptor(#plan{transition = Transition}) -> Transition.
 -doc "Returns DSLX, pin adapter, port manifest and crossing codecs without writing output. Requires an unchanged plan. The sampled clock uses one stage with no boundary flops; recipient readiness is input data and cannot stall the proc. Template reads occur here; no capacity or progress admission is granted.".
 -spec emit(plan()) -> hls_generated_files:output().
 emit(#plan{
-    fabric = Fabric = #{links := Links},
+    fabric = Fabric = #{links := Links, boundaries := Boundaries},
     definitions = Definitions,
     sources = Sources,
     links = Shapes,
@@ -106,6 +106,7 @@ emit(#plan{
         [[lname(I), ": L", n(Shape), ",\n"] || #{index := I, shape := Shape} <- Links],
         maps:get(state, Crossing),
         "}\n",
+        availability(Boundaries),
         tick(T),
         template("protocol_clock.x.in", [])
     ],
@@ -123,6 +124,30 @@ emit(#plan{
         }
     ]),
     #{files => Files, result => ok}.
+
+%% Only sources with external destinations can request a stream turn. The same
+%% publication view also selects the ordered delivery in the ordinary tick.
+-spec availability([hls_protocol_fabric:boundary()]) -> iodata().
+availability([]) ->
+    [];
+availability(Boundaries) ->
+    Sources = lists:usort([I || #{source_index := I} <- Boundaries]),
+    Ports = [
+        {bname(I, D) ++ "_valid", I, D}
+     || #{source_index := I, output := #{index := D}} <- Boundaries
+    ],
+    [
+        structure("Availability", [{Name, 1} || {Name, _, _} <- Ports]),
+        "// Only held valid bits participate in stream arbitration.\n",
+        "pub fn availability(s: State, reset: bool) -> Availability {\n",
+        [
+            ["let ", sname(I), " = p::publication_view(s.", sname(I), ".publication, reset).0;\n"]
+         || I <- Sources
+        ],
+        "Availability {\n",
+        [[Name, ": ", bit(sname(I), D), ",\n"] || {Name, I, D} <- Ports],
+        "}\n}\n"
+    ].
 
 %% Width-identical links share declarations, but never state instances.
 -spec shapes([hls_protocol_fabric:link()]) -> [hls_protocol_fabric:link()].

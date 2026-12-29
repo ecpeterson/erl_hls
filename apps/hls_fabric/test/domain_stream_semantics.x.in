@@ -357,6 +357,20 @@ fn management_packet<N:u32>(initial: stream::State, packet: framing::Packet<PACK
   }(initial)
 }
 
+// Compare a grant chosen before acceptance with the complete domain clock.
+// Even a ready recipient cannot spend its held offer before the sampled edge.
+fn check_preview(core: domain::State, io: domain::Inputs) -> domain::Outputs {
+  let seen = domain::preview(core, io);
+  let edge = domain::tick(core, domain::Inputs {
+    boundary_0_0_ready:true, boundary_0_1_ready:true, ..io
+  }).output;
+  assert_eq(seen.domain_admission, edge.domain_admission);
+  assert_eq(seen.app_ingress_ready, edge.app_ingress_ready);
+  assert_eq(seen.app_boundary_0_0_valid, edge.app_boundary_0_0_valid);
+  assert_eq(seen.app_boundary_0_1_valid, edge.app_boundary_0_1_valid);
+  seen
+}
+
 // A real source reply waits behind its blocked admission ACK. Reattachment drops
 // the ACK, abandons its observer, and retires the source slot only on that reply.
 // The zero-valued select is an ordinary typed rejection, not fabricated hardware output.
@@ -400,6 +414,11 @@ fn abandoned_reply_is_consumed_without_publication() {
   assert_eq(held.calls[0], stream::Call { valid:true, abandoned:false, request:u32:42 });
   assert_eq(held.application_tx_valid, true);
   assert_eq(held.sequence, u32:1);
+  let active = domain::Inputs { incarnation:u64:1, ..zero!<domain::Inputs>() };
+  let visible = check_preview(held.core, active);
+  assert_eq(visible.app_boundary_0_0_valid || visible.app_boundary_0_1_valid, true);
+  let hidden = check_preview(held.core, domain::Inputs { reset:true, ..active });
+  assert_eq(hidden.app_boundary_0_0_valid || hidden.app_boundary_0_1_valid, false);
   let renewed = stream::tick(held, stream::Inputs {
     transport_reset:true, transport_session:u64:2, ..zero!<stream::Inputs>() }).state;
   assert_eq(renewed.calls[0], stream::Call { valid:true, abandoned:true, request:u32:42 });
@@ -563,6 +582,9 @@ fn rectangle_receipt() {
   assert_eq(early.application_tx_valid, true);
   assert_eq(early.core, launched.core);
   assert_eq(launched.awaiting_consumption && launched.application_rx.full, true);
+  let active = domain::Inputs { incarnation:u64:1, ..zero!<domain::Inputs>() };
+  assert_eq(check_preview(launched.core, active).app_ingress_ready, false);
+  assert_eq(check_preview(launched.core, zero!<domain::Inputs>()).app_ingress_ready, true);
   assert_eq(launched.application_tx_valid, false);
   assert_eq(stream::tick(launched,io).state.application_tx_valid, false);
   let completed = settle_management(launched);

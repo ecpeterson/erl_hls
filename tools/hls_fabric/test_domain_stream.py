@@ -8,7 +8,7 @@ import time
 
 from backend_commands import digest, run
 from backend_paths import ROOT, erlang_paths, erlang_environment
-from protocol_test_build import compile_build
+from protocol_test_build import compile_build, stream_rtl
 
 
 def compile_host(stage: Path) -> Path:
@@ -105,9 +105,9 @@ def build(xls: Path | None, stage: Path, ebin: Path,
         compiled = (bundle / 'compiled').resolve(strict=True)
     checks = stream_checks(xls, bundle, stage / 'stream-checks')
     interface = bundle / 'domain/interface.etf'
-    rtl = [compiled / 'domain/stream_core.v', compiled / 'domain/domain_stream.sv']
+    rtl = stream_rtl(compiled, bundle)
     inputs = {str(path.resolve()): digest(path) for path in [
-        *rtl, interface, bundle / 'source-build.json', bundle / 'compiled.run.json',
+        *rtl, interface, compiled / 'compiled.json', bundle / 'source-build.json', bundle / 'compiled.run.json',
         ROOT / 'apps/hls_fabric/test/rtl/domain_stream_sim.cpp', ROOT / 'apps/hls_fabric/test/rtl/framed_fifo_stream.h',
         ROOT / 'apps/hls_fabric/test/rtl/framed_fifo_control.h',
         ROOT / 'apps/hls_fabric/test/domain_stream_semantics.x.in', checks,

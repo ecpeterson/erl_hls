@@ -1,6 +1,6 @@
 // Receiver-specific inboxes import one source owner instead of recompiling its callbacks.
 import @@MODULE@@ as source_owner;
-import axis;
+@@IMPORT@@import axis;
 // Payload layout remains defined by the same source entry planner.
 pub const ENTRY_EFFECT_PAYLOAD_BITS = source_owner::ENTRY_EFFECT_PAYLOAD_BITS;
 // Retain the ordinary owner API and its source-defined type identity.
@@ -95,7 +95,7 @@ pub fn local_owner_initial() -> LocalOwnerState {
 
 // Delegate unchanged to the shared source definition; each caller still owns separate state.
 pub fn local_owner_tick(s: LocalOwnerState, io: LocalOwnerInputs) -> LocalOwnerTick {
-  source_owner::local_owner_tick(s, io)
+  @@TICK@@::local_owner_tick(s, io)
 }
 
 // Preserve the standalone clock boundary for consumers of receiver artifacts.
