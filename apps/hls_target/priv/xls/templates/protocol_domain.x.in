@@ -32,14 +32,42 @@ fn control_tick(state: domain_controller::ClockState,
 // Point admission observes only this incarnation's addressed physical mailbox.
 pub fn point_room(s: State, actor: u32) -> bool { network::point_room(s.network, actor) }
 
+// Arbitration and commit use the same old incarnation and reset decision.
+fn admission(s: State, io: Inputs) -> (bool, bool, bool) {
+  let old = s.control.data.lifecycle;
+  let ready = old.phase == domain_codes::PHASE_READY && old.current != u64:0 && s.control.failure == u32:0 && !io.reset;
+  let admitted = ready && io.incarnation == old.current;
+  let reset_network = io.reset || old.phase == domain_codes::PHASE_ISOLATED || old.phase == domain_codes::PHASE_UNBOUND;
+  (ready, admitted, reset_network)
+}
+
+// Gate observations at the domain boundary before the stream can use them.
+fn observe(s: State, io: Inputs, ready: bool, admitted: bool, visible: network::Outputs) -> Outputs {
+  let old = s.control.data.lifecycle;
+  Outputs {
+    domain_phase: old.phase, domain_current: old.current, domain_previous: old.previous,
+    domain_target: old.target, domain_transition: old.transition, domain_fault: old.fault,
+    domain_source_fault: s.source_fault, domain_source_actor: s.source_actor,
+    domain_rejected: io.ingress_valid && !admitted && !io.reset,
+    domain_admission: admitted,
+    @@NETWORK_OUTPUTS@@
+    ..zero!<Outputs>()
+  }
+}
+
+// Only lifecycle, admission, ingress readiness and external valid bits are
+// needed for arbitration. The winning payload comes from the committed tick.
+pub fn preview(s: State, io: Inputs) -> Outputs {
+  let (ready, admitted, reset_network) = admission(s, io);
+  observe(s, io, ready, admitted, network::availability(s.network, reset_network))
+}
+
 // Gate the complete static network at its ownership boundary. A fenced edge
 // certifies no later external transfer; it cannot revoke earlier accepted output.
 // An admitted ordinary framed point can use the receiver-owned mailbox.
 pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
   let old = s.control.data.lifecycle;
-  let ready = old.phase == domain_codes::PHASE_READY && old.current != u64:0 && s.control.failure == u32:0 && !io.reset;
-  let admitted = ready && io.incarnation == old.current;
-  let reset_network = io.reset || old.phase == domain_codes::PHASE_ISOLATED || old.phase == domain_codes::PHASE_UNBOUND;
+  let (ready, admitted, reset_network) = admission(s, io);
   let advance = old.phase == domain_codes::PHASE_INITIALIZING || old.phase == domain_codes::PHASE_READY || reset_network;
   let net = network::tick_point(s.network, network::Inputs {
     reset: reset_network,
@@ -95,12 +123,8 @@ pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
     output: Outputs {
       management_response_valid: accept_management, management_ready: !new_fault && !io.reset,
       domain_status: if accept_management && io.management_op == domain_codes::OPERATION_INSPECT { domain_codes::STATUS_OK } else { reply.status }, domain_action: reply.action,
-      domain_phase: old.phase, domain_current: old.current, domain_previous: old.previous,
-      domain_target: old.target, domain_transition: old.transition, domain_fault: old.fault,
-      domain_source_fault: s.source_fault, domain_source_actor: s.source_actor,
-      domain_rejected: io.ingress_valid && !admitted && !io.reset,
-      domain_admission: admitted, domain_initialized: initialized && !reset_network,
-      @@NETWORK_OUTPUTS@@
+      domain_initialized: initialized && !reset_network,
+      ..observe(s, io, ready, admitted, net.output)
     },
   }
 }

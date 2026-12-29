@@ -95,8 +95,9 @@ def compare(work: Path, xls: Path, flat: Path, separate: Path) -> None:
     require(digest(flat / 'actors/actor_0.x') == digest(separate / 'actors/actor_0.x'),
             'different actor definitions')
     leaf, = [path for path in modular if path.name == 'owner.v']
-    # Preview calls may be dead. Require exactly one live instance per site.
-    run(['yosys', '-p', 'hierarchy -check -top domain_stream; proc; opt_clean; '
+    # Arbitration must not instantiate a second tick, even before cleanup.
+    run(['yosys', '-p', 'hierarchy -check -top domain_stream; '
+         'select -assert-count 2 t:owner_actor_0; proc; opt_clean; '
          'select -assert-count 2 t:owner_actor_0; flatten; opt; check -assert; scc -expect 0',
          *modular], work, 'structure')
     # Exercise the actual leaf, including the packing chosen at its call site.

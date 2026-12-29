@@ -21,11 +21,25 @@ pub fn point_room(s: State, actor: u32) -> bool {
   match actor { @@POINT_ROOM@@ _ => false }
 }
 
+// All local startup casts must retire before external input is enabled.
+fn startup_complete(s: State, reset: bool) -> bool { @@STARTUP_DONE@@ }
+
+// Observe ingress credit and held external publications without stepping actors.
+pub fn availability(s: State, reset: bool) -> Outputs {
+  let startup_done = startup_complete(s, reset);
+  @@BOUNDARY_OBSERVE@@
+  Outputs {
+    startup_done,
+    @@AVAILABILITY@@
+    ..zero!<Outputs>()
+  }
+}
+
 // Preview observes old state; the final transport call applies retirement.
 // Framed point requests may enter the addressed receiver's bounded mailbox.
 pub fn tick_point(s: State, io: Inputs, point: bool) -> Tick {
   // Observe startup, held host commands and actor offers before any transition.
-  let startup_done = @@STARTUP_DONE@@;
+  let startup_done = startup_complete(s, io.reset);
   @@INGRESS_OBSERVE@@
   @@ACTOR_OBSERVE@@
 

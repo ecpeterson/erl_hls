@@ -455,9 +455,17 @@ render(
         ]},
         {<<"@@STARTUP_DONE@@">>,
             lists:join(" && ", [
-                [actor(I), "::local_inbox_startup_done(s.", actor(I), ", io.reset)"]
+                [actor(I), "::local_inbox_startup_done(s.", actor(I), ", reset)"]
              || I <- Actors
             ])},
+        {<<"@@BOUNDARY_OBSERVE@@">>,
+            optional(Boundaries =/= [], "let held = transport::availability(s.transport, reset);")},
+        {<<"@@AVAILABILITY@@">>, [
+            optional(
+                Host, "ingress_ready: ingress::observe(s.ingress, reset, startup_done).ready,\n"
+            ),
+            [[boundary(B), "_valid: held.", boundary(B), "_valid,\n"] || B <- Boundaries]
+        ]},
         {<<"@@INGRESS_OBSERVE@@">>,
             optional(
                 Host, "let ingress_offer = ingress::observe(s.ingress, io.reset, startup_done);\n"

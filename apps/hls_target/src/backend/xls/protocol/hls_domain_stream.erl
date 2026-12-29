@@ -309,6 +309,10 @@ emit_mode(
                 {<<"@@SLOTS@@">>, integer_to_binary(Slots)},
                 {<<"@@OUTPUTS@@">>, integer_to_binary(length(Outputs))},
                 {<<"@@COMMANDS@@">>, commands(Actors)},
+                {<<"@@OUTPUT_VALID@@">>, [
+                    ["observation.app_", Name, "_valid, "]
+                 || #{name := Name} <- Outputs
+                ]},
                 {<<"@@OUTPUT_SELECT@@">>, output_select(Outputs)},
                 {<<"@@OUTPUT_READY@@">>, [
                     [
