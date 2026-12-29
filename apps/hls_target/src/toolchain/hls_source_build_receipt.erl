@@ -129,16 +129,31 @@ provenance(
     true = lists:all(fun sha256/1, [Logical, Plan, Projection]),
     ok.
 
-%% The opt-in applies to all units. Ordinary requests have no optimizer options.
+%% Match compile_source_build.py's single ordered skip list and optional level for every unit.
 -spec optimizer_flags(map()) -> [binary()].
 optimizer_flags(Request) ->
-    case maps:find(<<"skip_bdd">>, Request) of
+    Bdd = <<"bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>,
+    Passes =
+        skipped(Request, <<"skip_bdd">>, Bdd) ++
+            skipped(Request, <<"skip_proc_state_narrow">>, <<"proc_state_narrow">>),
+    Flags =
+        case Passes of
+            [] -> [];
+            _ -> [iolist_to_binary(["--skip_passes=", lists:join(<<",">>, Passes)])]
+        end,
+    case maps:find(<<"opt_level">>, Request) of
         error ->
-            [];
-        {ok, true} ->
-            [
-                <<"--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>
-            ]
+            Flags;
+        {ok, Level} when is_integer(Level), Level >= 1, Level =< 3 ->
+            Flags ++ [<<"--opt_level=", (integer_to_binary(Level))/binary>>]
+    end.
+
+%% Disabled switches are absent from the request identity. Reject any other encoding.
+-spec skipped(map(), binary(), binary()) -> [binary()].
+skipped(Request, Option, Passes) ->
+    case maps:find(Option, Request) of
+        error -> [];
+        {ok, true} -> [Passes]
     end.
 
 %% Derive the complete external-product set from paired frozen source and request units.

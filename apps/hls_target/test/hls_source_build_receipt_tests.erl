@@ -11,18 +11,57 @@ optimizer_receipt_test() ->
         [Unit] = maps:get(<<"units">>, Request),
         [Convert, Optimize, Codegen] = maps:get(<<"commands">>, Unit),
         [Raw] = maps:get(<<"arguments">>, Optimize),
-        Flag = <<"--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>,
-        Options = Request#{<<"skip_bdd">> => true},
-        Opt = Optimize#{<<"arguments">> := [Flag, Raw]},
-        Commands = Unit#{<<"commands">> := [Convert, Opt, Codegen]},
-        Selected = Options#{<<"units">> := [Commands]},
-        ok = write_receipt(Root, reidentify_request(Receipt, Selected)),
-        ?assertMatch(#{rtl := [<<"adapter.sv">>, <<"core.v">>]}, hls_source_build_receipt:validate(Root, SourceBuild)),
-        rejected(Root, SourceBuild, reidentify_request(Receipt, Options)),
-        rejected(Root, SourceBuild, reidentify_request(Receipt, maps:remove(<<"skip_bdd">>, Selected))),
-        Other = Optimize#{<<"arguments">> := [<<"--skip_passes=bdd_cse">>, Raw]},
-        Different = Unit#{<<"commands">> := [Convert, Other, Codegen]},
-        rejected(Root, SourceBuild, reidentify_request(Receipt, Options#{<<"units">> := [Different]}))
+        Configure = fun(Options, Flags) ->
+            Opt = Optimize#{<<"arguments">> := Flags ++ [Raw]},
+            Selected = Unit#{<<"commands">> := [Convert, Opt, Codegen]},
+            reidentify_request(Receipt, maps:merge(Request#{<<"units">> := [Selected]}, Options))
+        end,
+        Bdd = <<"--skip_passes=bdd_cse,bdd_simp,cond_spec(Bdd),select_lifting,collapse_select_chains">>,
+        Narrow = <<"--skip_passes=proc_state_narrow">>,
+        Both = #{<<"skip_bdd">> => true, <<"skip_proc_state_narrow">> => true},
+        Combined = <<Bdd/binary, ",proc_state_narrow">>,
+        Skips = [
+            {#{}, []},
+            {#{<<"skip_bdd">> => true}, [Bdd]},
+            {#{<<"skip_proc_state_narrow">> => true}, [Narrow]},
+            {Both, [Combined]}
+        ],
+        Levels = [
+            {#{}, []},
+            {#{<<"opt_level">> => 1}, [<<"--opt_level=1">>]},
+            {#{<<"opt_level">> => 2}, [<<"--opt_level=2">>]},
+            {#{<<"opt_level">> => 3}, [<<"--opt_level=3">>]}
+        ],
+        lists:foreach(
+            fun(Selected) ->
+                ok = write_receipt(Root, Selected),
+                ?assertMatch(
+                    #{rtl := [<<"adapter.sv">>, <<"core.v">>]},
+                    hls_source_build_receipt:validate(Root, SourceBuild)
+                )
+            end,
+            [Configure(maps:merge(S, L), Flags ++ Level) || {S, Flags} <- Skips, {L, Level} <- Levels]
+        ),
+        All = Both#{<<"opt_level">> => 1},
+        One = <<"--opt_level=1">>,
+        lists:foreach(
+            fun({Options, Args}) -> rejected(Root, SourceBuild, Configure(Options, Args)) end,
+            [
+                {#{}, [Bdd]},
+                {Both, []},
+                {Both, [Bdd, Narrow]},
+                {All, [One, Combined]},
+                {#{<<"skip_bdd">> => true}, [<<"--skip_passes=bdd_cse">>]},
+                {#{<<"skip_bdd">> => false}, []},
+                {#{<<"skip_proc_state_narrow">> => 1}, [Narrow]},
+                {#{<<"opt_level">> => 0}, [<<"--opt_level=0">>]},
+                {#{<<"opt_level">> => 4}, [<<"--opt_level=4">>]},
+                {#{<<"opt_level">> => 1.0}, [One]},
+                {#{<<"opt_level">> => <<"1">>}, [One]}
+            ]
+        ),
+        ok = file:write_file(filename:join(Root, "network/optimized.ir"), <<"stale">>),
+        rejected(Root, SourceBuild, Configure(All, [Combined, One]))
     end).
 
 %% Exact receipt relations pass; changed identities, provenance or products reject.
