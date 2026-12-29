@@ -94,7 +94,7 @@ pub fn local_owner_initial() -> LocalOwnerState {
 }
 
 // Delegate unchanged to the shared source definition; each caller still owns separate state.
-pub fn local_owner_tick(s: LocalOwnerState, io: LocalOwnerInputs) -> LocalOwnerTick {
+@@BINDING@@pub fn local_owner_tick(s: LocalOwnerState, io: LocalOwnerInputs) -> LocalOwnerTick {
   source_owner::local_owner_tick(s, io)
 }
 

@@ -17,7 +17,14 @@ incarnation-fenced crossing owner; bare crossing wires do not support independen
     emit_partition_plan/1, emit_partition_plan/2,
     emit_partition_stream_plan/1, emit_partition_stream_plan/2
 ]).
--export_type([result/0, codecs/0]).
+-export_type([result/0, codecs/0, stream_options/0]).
+
+-doc "Optional rectangle collection and actor compilation choices for write_stream/3.".
+-type stream_options() :: #{
+    rectangle_fence => hls_domain_fence:declaration() | [hls_domain_fence:declaration(), ...],
+    fence_capacity => pos_integer(),
+    actor_compilation => inline | separate
+}.
 
 -doc "Retained lifecycle field descriptors resolved from the compiled kernel; host codecs need no compiler or source lookup.".
 -type codecs() :: #{
@@ -56,17 +63,17 @@ and a native actor address. Other reads return zero. The control adapter require
 at least ten payload words. Use emit_partition/1 for a crossing placement.
 """.
 -spec emit(hls_source_config:network() | file:filename()) -> hls_generated_files:output(result()).
-emit(Config) -> compose(Config, raw, #{}).
+emit(Config) -> compose(Config, raw).
 
 -doc "Renders the raw domain and optionally retains checked framed actor bindings for a surrounding composer. The stream mode checks unique addressed ingress and external ports without introducing a second actor network.".
 -spec emit(hls_source_config:network() | file:filename(), raw | stream) ->
     hls_generated_files:output(result()).
-emit(Config, Mode) when Mode =:= raw; Mode =:= stream -> compose(Config, Mode, #{}).
+emit(Config, Mode) when Mode =:= raw; Mode =:= stream -> compose(Config, Mode).
 
 -doc "Renders a raw native_actors partition with local lifecycle management, canonical crossing ports and retained crossing descriptors. Requires an external owner which binds both endpoint incarnations, excludes old data/credits and retires retained crossing ownership before reuse. Bare wires are not an independent-reset protocol. Incoming transfers and reverse readiness close outside ready; crossing faults enter domain failure. Partitioned domains require an empty startup list.".
 -spec emit_partition(hls_source_config:network() | file:filename()) ->
     hls_generated_files:output(result()).
-emit_partition(Config) -> compose(Config, partition, #{}).
+emit_partition(Config) -> compose(Config, partition).
 
 -doc "Internal compiler-facing partition emission from an unchanged opaque transport build. The caller must derive native placement from one prepared source snapshot, retain its source modules, and provide an external incarnation-fenced crossing owner. Requires a proper partition, at least ten frame payload words, rectangle ingress and silent initialization. Execution is automatic; this does not accept saved or caller-edited plan maps.".
 -spec emit_partition_plan(hls_protocol_transport:build()) -> hls_generated_files:output(result()).
@@ -93,22 +100,26 @@ emit_partition_stream_plan(Build, Inspection) ->
     ok = placement(partition, maps:is_key(crossings, Fabric)),
     compose_build(Build, partition_stream, Inspection, #{}).
 
-%% Only explicit stream callers can opt into a checked rectangle call.
--spec compose(
-    hls_source_config:network() | file:filename(),
-    raw | stream | partition,
-    hls_domain_fence:options()
-) -> hls_generated_files:output(result()).
-compose(Config0, Mode, Options) when is_map(Config0) ->
+%% In-memory callers always receive a self-contained DSLX network.
+-spec compose(hls_source_config:network() | file:filename(), raw | stream | partition) ->
+    hls_generated_files:output(result()).
+compose(Config, Mode) ->
+    {Build, Inspection} = plan(Config, Mode),
+    compose_build(Build, Mode, Inspection, #{}).
+
+%% Check placement and retain the same source snapshot for all compilation units.
+-spec plan(hls_source_config:network() | file:filename(), raw | stream | partition) ->
+    {hls_protocol_transport:build(), none | process}.
+plan(Config0, Mode) when is_map(Config0) ->
     ok = placement(Mode, maps:is_key(native_actors, Config0)),
     Config = hls_source_config:validate(network, Config0#{
         frame_payload_words => max(10, maps:get(frame_payload_words, Config0, 3))
     }),
     automatic = maps:get(activation, Config, automatic),
     Build = hls_protocol_transport:plan(Config),
-    compose_build(Build, Mode, maps:get(inspection, Config, none), Options);
-compose(Filename, Mode, Options) ->
-    compose(hls_source_config:read(Filename), Mode, Options).
+    {Build, maps:get(inspection, Config, none)};
+plan(Filename, Mode) ->
+    plan(hls_source_config:read(Filename), Mode).
 
 %% All roles render their retained actor programs; lifecycle support is identical across source placements.
 -spec compose_build(
@@ -228,6 +239,10 @@ write(Config, Directory) -> write_bundle(Config, Directory, raw, #{}).
 write_stream(Config, Directory) -> write_stream(Config, Directory, #{}).
 
 -doc """
+Set `actor_compilation` to `separate` to compile each distinct imported
+actor tick once as combinational RTL. Shared arithmetic receivers stay inline.
+Use the full RTL file list for the role. The default is `inline`.
+
 Set `rectangle_fence` to a tuple `{TargetId, Request, Success, Error}`
 or a nonempty list of these declarations. Each target uses one empty
 success and one error record for all its checked requests. The application
@@ -239,7 +254,7 @@ runnable while earlier checks wait for replies.
 -spec write_stream(
     hls_source_config:network() | file:filename(),
     file:filename(),
-    hls_domain_fence:options()
+    stream_options()
 ) -> map().
 write_stream(Config, Directory, Options) -> write_bundle(Config, Directory, stream, Options).
 
@@ -252,14 +267,30 @@ write_partition(Config, Directory) -> write_bundle(Config, Directory, partition,
     hls_source_config:network() | file:filename(),
     file:filename(),
     raw | stream | partition,
-    hls_domain_fence:options()
+    stream_options()
 ) ->
     map().
 write_bundle(Filename, Directory, Mode, Options) when is_list(Filename); is_binary(Filename) ->
     write_bundle(hls_source_config:read(Filename), Directory, Mode, Options);
 write_bundle(Config, Directory, Mode, Options) when is_map(Config) ->
+    {Base, Inspection} = plan(Config, Mode),
+    {Build, Owners} =
+        case maps:get(actor_compilation, Options, inline) of
+            inline ->
+                {Base, #{}};
+            separate ->
+                hls_protocol_transport:separate_actors(Base);
+            Invalid ->
+                hls_diagnostic:raise(
+                    domain,
+                    invalid_actor_compilation,
+                    <<"Choose inline or separate actor compilation.">>,
+                    #{path => [actor_compilation], value => Invalid}
+                )
+        end,
     Generated =
-        #{result := Result = #{frame_payload_words := Words}} = compose(Config, Mode, Options),
+        #{result := Result = #{frame_payload_words := Words}} =
+        compose_build(Build, Mode, Inspection, maps:remove(actor_compilation, Options)),
     {Extra, StreamInfo} =
         case Mode of
             stream ->
@@ -316,7 +347,34 @@ write_bundle(Config, Directory, Mode, Options) when is_map(Config) ->
             _ ->
                 Unit
         end,
-    hls_artifact_bundle:finish(Directory, [Selected], #{kind => domain, backend => source_protocol}).
+    Units = units(Directory, Selected, lists:sort(maps:to_list(Owners))),
+    hls_artifact_bundle:finish(Directory, Units, #{kind => domain, backend => source_protocol}).
+
+%% Keep one sampled top. Its unit-delay scheduler needs a cost for external calls.
+-spec units(file:filename(), hls_artifact_bundle:unit(), [{binary(), binary()}]) ->
+    [hls_artifact_bundle:unit()].
+units(_, Top, []) ->
+    [Top];
+units(Directory, Top = #{codegen_flags := Flags}, Owners) ->
+    Leaves = [actor_unit(Directory, Top, File, Module) || {File, Module} <- Owners],
+    Leaves ++ [Top#{codegen_flags := Flags ++ [<<"--ffi_fallback_delay_ps=1">>]}].
+
+%% Each definition has a private work directory and the same frozen import roots.
+-spec actor_unit(file:filename(), hls_artifact_bundle:unit(), binary(), binary()) ->
+    hls_artifact_bundle:unit().
+actor_unit(Directory, Top, File, Module) ->
+    Dir = filename:rootname(File),
+    Output = <<Dir/binary, "/owner.v">>,
+    ok = filelib:ensure_dir(filename:join(Directory, Output)),
+    Top#{
+        directory := Dir,
+        source := File,
+        top := <<"local_owner_tick">>,
+        module := Module,
+        output := Output,
+        rtl := [Output],
+        codegen_flags := [<<"--generator=combinational">>, <<"--use_system_verilog=false">>]
+    }.
 
 %% Public management is separate from the incarnation-tagged application input.
 -spec ports([xls_protocol_network:packed_port()], [xls_protocol_network:packed_port()], codecs()) ->

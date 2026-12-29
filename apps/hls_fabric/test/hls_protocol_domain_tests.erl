@@ -21,6 +21,45 @@ startup_test_() ->
                      hls_protocol_domain:emit_partition(Config#{native_actors => [counter]}))
     end}.
 
+%% Two sites import one tick. Only the receiver binding and build recipe change.
+-spec separate_actors_test_() -> term().
+separate_actors_test_() -> {timeout, 120, fun separate_actors/0}.
+
+%% Compare the host contract and the actual owner bytes across both policies.
+-spec separate_actors() -> ok.
+separate_actors() ->
+    Config = #{sources => [{"apps/hls_fabric/test/hls_ingress_progress_actor.erl", []}],
+               topology => {hls_ingress_progress_actor, topology, []},
+               actor_limit => 2, control => rectangle},
+    Root = filename:join("_build", "actors-" ++ integer_to_list(erlang:system_time(nanosecond))),
+    Flat = filename:join(Root, "flat"),
+    Separate = filename:join(Root, "separate"),
+    try
+        ?assertError({hls_diagnostic, #{code := invalid_actor_compilation}},
+            hls_protocol_domain:write_stream(Config, Separate, #{actor_compilation => unknown})),
+        ?assertNot(filelib:is_dir(Separate)),
+        #{units := [Top], rtl := #{<<".">> := Rtl}} = hls_protocol_domain:write_stream(Config, Flat),
+        #{units := [Leaf, Linked], rtl := #{<<".">> := [File | Rtl]}} =
+            hls_protocol_domain:write_stream(Config, Separate, #{actor_compilation => separate}),
+        #{source := Source, module := <<"owner_actor_0">>, top := <<"local_owner_tick">>,
+          codegen_flags := Flags, output := File, rtl := [File]} = Leaf,
+        ?assert(lists:member(<<"--generator=combinational">>, Flags)),
+        ?assertEqual(Top, Linked#{codegen_flags := maps:get(codegen_flags, Top)}),
+        lists:foreach(fun(Path) ->
+            {ok, Bytes} = file:read_file(filename:join(Flat, Path)),
+            ?assertEqual({ok, Bytes}, file:read_file(filename:join(Separate, Path))),
+            ?assertEqual(nomatch, binary:match(Bytes, <<"#[extern_verilog">>))
+        end, [Source, <<"domain/interface.etf">>, <<"network/network.x">>]),
+        lists:foreach(fun(Path) ->
+            {ok, Inline} = file:read_file(filename:join(Flat, Path)),
+            {ok, Bound} = file:read_file(filename:join(Separate, Path)),
+            ?assertEqual(nomatch, binary:match(Inline, <<"#[extern_verilog">>)),
+            ?assertMatch([_], binary:matches(Bound, <<"#[extern_verilog(\"owner_actor_0 ">>))
+        end, ["actors/receiver_0.x", "actors/receiver_1.x"])
+    after
+        file:del_dir_r(Root)
+    end.
+
 %% Even a source-free input must fail at the ownership boundary before compilation is attempted.
 -spec closed_entry_points_reject_partition_test() -> ok.
 closed_entry_points_reject_partition_test() ->

@@ -106,7 +106,9 @@ mixed() ->
              {single, recheck, passed, violation}],
     Opts = #{rectangle_fence => Calls, fence_capacity => 5},
     try
-        #{} = hls_protocol_domain:write_stream(Mixed, Root, Opts),
+        #{units := [#{module := <<"owner_actor_0">>}, #{module := <<"owner_actor_1">>},
+                    #{module := <<"domain_stream_core">>}]} =
+            hls_protocol_domain:write_stream(Mixed, Root, Opts#{actor_compilation => separate}),
         #{actors := #{a := A, b := B, c := C}, fence :=
           #{size := 3, capacity := 5, error_bits := 37, key_bits := 2,
             replies := #{0 := #{bits := 11, port := 0}, 1 := #{bits := 37, port := 1},
