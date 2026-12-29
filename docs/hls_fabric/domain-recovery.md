@@ -324,6 +324,53 @@ python3 tools/hls_fabric/test_supervisor_stream.py --scenario temporary --xls /p
 
 It compares concurrent admission, capacity rejection, source failure without restart, explicit completion, fresh identity/state, stale-operation rejection and unaffected sibling state against ordinary OTP temporary children. The RTL extension holds accepted output across retirement and requires reply-before-`DOWN` before slot reuse. Focused kernel/controller tests additionally exercise parent shutdown during startup, failed initialization and finite identity exhaustion.
 
+### Separate actor compilation
+
+Choose `actor_compilation => separate` in `hls_protocol_domain:write_stream/3`
+to compile a combinational tick once per distinct imported actor source.
+Each receiver supplies its own state and inputs. The sampled domain still
+owns the registers, inboxes, links, arbitration and stream logic. The
+call adds no clock edge or queue. Shared arithmetic receivers stay inline.
+The default is `inline`.
+
+Pass every file in the compiled role's `files.f` to the RTL consumer.
+The top uses a unit scheduling cost for external calls. Measure timing
+after linking and implementation. XLS cannot optimize through these calls,
+and changing the network can still invalidate DSLX conversion.
+
+To compare both policies locally, set `XLS` to the tool directory and
+`OUT` to a fresh directory. Run from the repository root.
+
+```sh
+rebar3 as test compile
+erl -noshell -pa _build/test/lib/*/ebin -eval '
+  [Out] = init:get_plain_arguments(),
+  Config = #{sources => [{"apps/hls_fabric/test/hls_ingress_progress_actor.erl", []}],
+             topology => {hls_ingress_progress_actor, topology, []},
+             actor_limit => 2, control => rectangle},
+  [hls_protocol_domain:write_stream(Config, filename:join(Out, atom_to_list(Mode)),
+                                    #{actor_compilation => Mode})
+   || Mode <- [inline, separate]],
+  halt().' -extra "$OUT"
+for mode in inline separate
+do
+    python3 apps/hls_target/priv/tools/compile_source_build.py "$XLS" "$OUT/$mode" \
+        --skip-bdd --skip-proc-state-narrow --opt-level 1
+done
+python3 tools/hls_fabric/test_separate_actors.py "$XLS" \
+    "$OUT/inline/compiled" "$OUT/separate/compiled"
+```
+
+The Icarus simulation witness compares every sampled transfer and pin
+across ten histories, including stalled outputs and a pending consumption
+receipt. Ignoring backpressure must change the trace. Yosys checks for
+two live tick instances after cleanup and for combinational loops.
+The combinational proof compares all next-state and output bits of the
+first receiver for every defined state and input vector. It uses separately
+lowered receiver functions and the linked actor RTL, trusting XLS's packing
+and Yosys's Verilog and SAT models. It covers one receiver step. Whole-domain
+equivalence and physical timing remain open.
+
 ## Focused local witness
 
 After compiling the umbrella test profile, run:
