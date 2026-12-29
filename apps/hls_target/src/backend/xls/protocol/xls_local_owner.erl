@@ -75,11 +75,12 @@ import_owner(Owner, File) -> import_owner(Owner, File, inline).
 import_owner(Owner = #{emitted := Emitted}, File, Binding) ->
     Bytes = xls_emitted:bytes(Emitted),
     Name = filename:basename(binary_to_list(File), ".x"),
+    {Import, Tick, Dependencies} = tick_binding(Name, Binding),
     Imported = template("local_owner_import", [
-        {<<"@@MODULE@@">>, Name}, {<<"@@BINDING@@">>, tick_binding(Binding)}
+        {<<"@@MODULE@@">>, Name}, {<<"@@IMPORT@@">>, Import}, {<<"@@TICK@@">>, Tick}
     ]),
     Owner#{
-        emitted := xls_emitted:with_bytes(Emitted, Imported),
+        emitted := xls_emitted:with_bytes(Emitted, Imported, Dependencies),
         owner_import => #{
             file => File,
             dslx_sha256 => binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
@@ -90,12 +91,16 @@ import_owner(Owner = #{emitted := Emitted}, File, Binding) ->
         }
     }.
 
-%% XLS substitutes a distinct instance name and packed arguments at each call.
--spec tick_binding(inline | binary()) -> iodata().
-tick_binding(inline) ->
-    [];
-tick_binding(Module) ->
-    ["#[extern_verilog(\"", Module, " {fn} (.s({s}), .io({io}), .out({return}))\")]\n"].
+%% XLS optimizes even an external function's DSLX body. Share that definition
+%% across all receivers while retaining a distinct Verilog instance per call.
+-spec tick_binding(string(), inline | binary()) -> {iodata(), string(), #{string() => binary()}}.
+tick_binding(_, inline) ->
+    {[], "source_owner", #{}};
+tick_binding(Name, Module) ->
+    Bytes = template("local_owner_binding", [{<<"@@MODULE@@">>, Name}, {<<"@@RTL@@">>, Module}]),
+    {["import ", Name, ".binding as actor_tick;\n"], "actor_tick", #{
+        filename:join(Name, "binding.x") => Bytes
+    }}.
 
 %% ActorState and source callback types are local to the generated module, so
 %% these fragments fill typed declaration slots rather than rewrite generated code.

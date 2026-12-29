@@ -1,0 +1,7 @@
+import @@MODULE@@ as owner;
+
+// Keep one DSLX definition for evaluation and bind its packed tick at each RTL site.
+#[extern_verilog("@@RTL@@ {fn} (.s({s}), .io({io}), .out({return}))")]
+pub fn local_owner_tick(s: owner::LocalOwnerState, io: owner::LocalOwnerInputs) -> owner::LocalOwnerTick {
+  owner::local_owner_tick(s, io)
+}

@@ -37,11 +37,14 @@ pub struct LocalCycleResult {
 fn local_machine(raw: MachineBits, slot: u32) -> ActorState { @@DECODE@@ }
 
 // Initial data and phase come from init/1, including its failure outcome.
-pub fn local_initial() -> MachineBits { bits_from_machine(initial_actor_state()) }
+pub fn local_initial() -> MachineBits {
+  const INITIAL = bits_from_machine(initial_actor_state());
+  INITIAL
+}
 
 // Pending source work is independent of mailbox selection and stops on failure.
 pub fn local_pending_at(raw: MachineBits, slot: u32) -> bool {
-  let machine = local_machine(raw, slot);
+  let machine = @@STATUS@@;
   !hls_failure::failed(machine.failure) && (@@PENDING@@)
 }
 
@@ -77,7 +80,7 @@ pub fn local_observe(raw: MachineBits, slot: u32) -> LocalObservation {
   LocalObservation {
     initial_machine: local_initial(),
     pending: local_pending_at(raw, slot),
-    failure: local_machine(raw, slot).failure,
+    failure: machine_row_from_bits(raw).failure,
   }
 }
 

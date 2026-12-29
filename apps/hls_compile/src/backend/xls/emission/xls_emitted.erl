@@ -5,7 +5,7 @@
 %% Read or write emitted files and validate their source-failure metadata.
 -export([bytes/1, dependencies/1, write/2, sites/1, sites/2]).
 %% Retain metadata when a backend wraps an existing artifact.
--export([with_bytes/2]).
+-export([with_bytes/2, with_bytes/3]).
 -export_type([artifact/0, module_document/0]).
 
 -doc "A completed module, generated imports and failure sites under one consistency seal. Construct through new/2,3,4; use with_bytes/2 only for trusted composition which preserves imports and failure semantics.".
@@ -122,9 +122,21 @@ sites(Module = #{sites := Sites}, Locations) ->
 
 -doc "Rebinds an already checked codebook to trusted composed bytes. The caller must preserve the failure-code semantics and placement of embedded source annotations, including imported owners; this is not an API for accepting edited external artifacts.".
 -spec with_bytes(artifact(), iodata()) -> artifact().
-with_bytes(Module = #{sites := Sites, dependencies := Dependencies}, Bytes) ->
+with_bytes(Module, Bytes) -> with_bytes(Module, Bytes, #{}).
+
+-doc "Rebind trusted composed bytes and additional generated imports. Imports must preserve the original failure codebook and have new canonical relative DSLX paths.".
+-spec with_bytes(artifact(), iodata(), #{string() => binary()}) -> artifact().
+with_bytes(Module = #{sites := Sites, dependencies := Dependencies}, Bytes, Imports) ->
     ok = validate(Module),
-    seal(iolist_to_binary(Bytes), Dependencies, Sites).
+    maps:foreach(
+        fun(Path, Data) ->
+            ok = dependency_path(Path),
+            true = is_binary(Data),
+            false = maps:is_key(Path, Dependencies)
+        end,
+        Imports
+    ),
+    seal(iolist_to_binary(Bytes), maps:merge(Dependencies, Imports), Sites).
 
 %% Keep all emitted bytes and their shared codebook under one deterministic identity.
 -spec seal(binary(), #{string() => binary()}, [xls_failure_sites:site()]) -> artifact().

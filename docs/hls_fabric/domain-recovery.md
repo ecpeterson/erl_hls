@@ -328,8 +328,10 @@ It compares concurrent admission, capacity rejection, source failure without res
 
 Choose `actor_compilation => separate` in `hls_protocol_domain:write_stream/3`
 to compile a combinational tick once per distinct imported actor source.
-Each receiver supplies its own state and inputs. The sampled domain still
-owns the registers, inboxes, links, arbitration and stream logic. The
+Receivers import a common binding so XLS sees one function body even when
+it optimizes external calls. Each instance has its own state and inputs.
+The sampled domain owns the registers, inboxes, links, arbitration and
+stream logic. The
 call adds no clock edge or queue. Shared arithmetic receivers stay inline.
 The default is `inline`.
 
@@ -337,6 +339,10 @@ Pass every file in the compiled role's `files.f` to the RTL consumer.
 The top uses a unit scheduling cost for external calls. Measure timing
 after linking and implementation. XLS cannot optimize through these calls,
 and changing the network can still invalidate DSLX conversion.
+
+If bit-width analysis dominates optimization, compare builds with and
+without `--skip-ternary-narrow`. The switch applies to every unit. Check
+mapped area as well as compile time because wider operations may survive.
 
 To compare both policies locally, set `XLS` to the tool directory and
 `OUT` to a fresh directory. Run from the repository root.

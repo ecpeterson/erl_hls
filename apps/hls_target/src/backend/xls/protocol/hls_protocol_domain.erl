@@ -347,25 +347,24 @@ write_bundle(Config, Directory, Mode, Options) when is_map(Config) ->
             _ ->
                 Unit
         end,
-    Units = units(Directory, Selected, lists:sort(maps:to_list(Owners))),
+    Units = units(Selected, lists:sort(maps:to_list(Owners))),
     hls_artifact_bundle:finish(Directory, Units, #{kind => domain, backend => source_protocol}).
 
 %% Keep one sampled top. Its unit-delay scheduler needs a cost for external calls.
--spec units(file:filename(), hls_artifact_bundle:unit(), [{binary(), binary()}]) ->
+-spec units(hls_artifact_bundle:unit(), [{binary(), binary()}]) ->
     [hls_artifact_bundle:unit()].
-units(_, Top, []) ->
+units(Top, []) ->
     [Top];
-units(Directory, Top = #{codegen_flags := Flags}, Owners) ->
-    Leaves = [actor_unit(Directory, Top, File, Module) || {File, Module} <- Owners],
+units(Top = #{codegen_flags := Flags}, Owners) ->
+    Leaves = [actor_unit(Top, File, Module) || {File, Module} <- Owners],
     Leaves ++ [Top#{codegen_flags := Flags ++ [<<"--ffi_fallback_delay_ps=1">>]}].
 
 %% Each definition has a private work directory and the same frozen import roots.
--spec actor_unit(file:filename(), hls_artifact_bundle:unit(), binary(), binary()) ->
+-spec actor_unit(hls_artifact_bundle:unit(), binary(), binary()) ->
     hls_artifact_bundle:unit().
-actor_unit(Directory, Top, File, Module) ->
+actor_unit(Top, File, Module) ->
     Dir = filename:rootname(File),
     Output = <<Dir/binary, "/owner.v">>,
-    ok = filelib:ensure_dir(filename:join(Directory, Output)),
     Top#{
         directory := Dir,
         source := File,
@@ -562,14 +561,14 @@ network_input(Name, Width, IncomingValid) ->
 %% Stale ingress is consumed only at this envelope boundary, never by the actor network.
 -spec network_output(string(), pos_integer()) -> iodata().
 network_output("ingress_ready", _) ->
-    "app_ingress_ready: !io.reset && (!admitted || net.output.ingress_ready),\n";
+    "app_ingress_ready: !io.reset && (!admitted || visible.ingress_ready),\n";
 network_output("inspect_value", _) ->
-    "app_inspect_value: if ready && io.inspect_incarnation == old.current { net.output.inspect_value } else { bits[128]:0 },\n";
+    "app_inspect_value: if ready && io.inspect_incarnation == old.current { visible.inspect_value } else { bits[128]:0 },\n";
 network_output(Name, Width) ->
     [
         "app_",
         Name,
-        ": if ready { net.output.",
+        ": if ready { visible.",
         Name,
         " } else { bits[",
         integer_to_list(Width),

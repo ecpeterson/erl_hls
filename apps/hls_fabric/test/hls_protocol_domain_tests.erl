@@ -50,11 +50,13 @@ separate_actors() ->
             ?assertEqual({ok, Bytes}, file:read_file(filename:join(Separate, Path))),
             ?assertEqual(nomatch, binary:match(Bytes, <<"#[extern_verilog">>))
         end, [Source, <<"domain/interface.etf">>, <<"network/network.x">>]),
+        {ok, Binding} = file:read_file(filename:join(Separate, "actors/actor_0/binding.x")),
+        ?assertMatch([_], binary:matches(Binding, <<"#[extern_verilog(\"owner_actor_0 ">>)),
         lists:foreach(fun(Path) ->
             {ok, Inline} = file:read_file(filename:join(Flat, Path)),
             {ok, Bound} = file:read_file(filename:join(Separate, Path)),
             ?assertEqual(nomatch, binary:match(Inline, <<"#[extern_verilog">>)),
-            ?assertMatch([_], binary:matches(Bound, <<"#[extern_verilog(\"owner_actor_0 ">>))
+            ?assertMatch([_], binary:matches(Bound, <<"import actor_0.binding as actor_tick;">>))
         end, ["actors/receiver_0.x", "actors/receiver_1.x"])
     after
         file:del_dir_r(Root)

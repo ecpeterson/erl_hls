@@ -19,7 +19,7 @@ separate_actors_test_() ->
         ?assertEqual(#{<<"actors/actor_0.x">> => <<"owner_actor_0">>}, Owners),
         #{files := Files} = hls_protocol_transport:emit(Mixed),
         ?assertEqual(["actors/receiver_2.x"], [Path || {Path, Data} <- maps:to_list(Files),
-            binary:match(iolist_to_binary(Data), <<"#[extern_verilog">>) =/= nomatch])
+            binary:match(iolist_to_binary(Data), <<"import actor_0.binding as actor_tick;">>) =/= nomatch])
     end}.
 
 %% Plans originate in an actual ordinary source compilation; indices follow the whole topology.
