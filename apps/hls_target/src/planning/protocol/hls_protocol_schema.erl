@@ -4,7 +4,7 @@
 %% Startup encoding and receiver domains.
 -export([frames/2, domains/2]).
 
--doc "Encodes startup records in declared sender order, including duplicates. Requires the receiving hls_local_actor source snapshot from the same fresh source build. Checks record identity/arity and exact host packing, then uses the canonical frame layout retained by its compiler program. Supports built-in numeric/boolean codecs and full-width integer bit-cast providers; other codecs raise schema diagnostics. Startup calls reject because no host owns their transaction. Source callbacks still determine consume, postpone or failure. This is not a startup progress proof.".
+-doc "Encodes startup records in declared sender order, including duplicates. Requires the receiving hls_local_actor source snapshot from the same fresh source build. Checks record identity/arity and exact host packing, then uses the canonical frame layout retained by its compiler program. Fields may nest records of numeric, boolean and full-width scalar bit-cast leaves. Other codecs raise schema diagnostics. Startup calls reject because no host owns their transaction. Source callbacks still determine consume, postpone or failure. This is not a startup progress proof.".
 -spec frames(hls_local_actor:source() | hls_local_actor:artifact(), [tuple()]) ->
     [non_neg_integer()].
 frames(#{program := Program}, Messages) ->
@@ -108,17 +108,24 @@ invalid_startup(Message, Names) ->
         #{message => Message, declared_schemas => Names}
     ).
 
-%% Admit only codecs with the established ordinary scalar wire representation.
+%% Keep the complete descriptor, including nested field names, in the schema hash.
 -spec field_type(term()) -> hls_type:descriptor().
 field_type({typed_record_field, _, Type}) ->
     Descriptor = hls_type:descriptor(Type),
-    case Descriptor of
-        {hls_type, P, _, _} when P =:= hls_nums; P =:= hls_bool -> Descriptor;
-        _ -> wire_scalar(Descriptor)
-    end.
+    ok = check_codec(Descriptor),
+    Descriptor.
+
+%% A record contributes its fields in order without a tag or extra padding.
+-spec check_codec(hls_type:descriptor()) -> ok.
+check_codec({hls_type, hls_record, _, [_ | _] = Fields}) ->
+    lists:foreach(fun({_, Field}) -> check_codec(Field) end, Fields);
+check_codec({hls_type, P, _, _}) when P =:= hls_nums; P =:= hls_bool ->
+    ok;
+check_codec(Descriptor) ->
+    wire_scalar(Descriptor).
 
 %% A provider may validate values, but may not hide padding or custom wire transforms.
--spec wire_scalar(hls_type:descriptor()) -> hls_type:descriptor().
+-spec wire_scalar(hls_type:descriptor()) -> ok.
 wire_scalar(Descriptor) ->
     Printed = iolist_to_binary(xls_type:print_type(Descriptor)),
     Width = hls_type:width(Descriptor),
@@ -133,7 +140,7 @@ wire_scalar(Descriptor) ->
         xls_type:dslx_codec(Descriptor) =:= bit_cast andalso Width > 0 andalso
             hls_type:value_width(Descriptor) =:= Width andalso lists:member(Printed, ScalarTypes)
     of
-        true -> Descriptor;
+        true -> ok;
         false -> unsupported_codec(Descriptor)
     end.
 
@@ -143,7 +150,7 @@ unsupported_codec(Descriptor) ->
     hls_diagnostic:raise(
         schema,
         unsupported_protocol_schema_codec,
-        <<"Protocol fields require a supported numeric/boolean codec or a full-width scalar bit-cast provider.">>,
+        <<"Protocol leaves require a numeric, boolean or full-width scalar bit-cast codec.">>,
         #{type => Descriptor}
     ).
 
